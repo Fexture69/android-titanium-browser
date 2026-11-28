@@ -1,0 +1,55 @@
+From 9d7266f95546f115aece89d8e5c6295e732bd9dc Mon Sep 17 00:00:00 2001
+From: Titanium Sync Bot <sync-bot@titanium.invalid>
+Date: Sat, 28 Nov 2026 19:52:08 +0530
+Subject: [PATCH 8/8] signin: invert the Vanadium sign-in defaults
+
+Restores kSigninAllowed/kSigninAllowedOnNextStartup to true (Vanadium patch
+0091 set them to false) and un-hides the sign-in preference when sign-in is
+disallowed (Vanadium patch 0145). Both are required for the standalone sync
+flow to be able to sign in at all.
+---
+ .../chromium/chrome/browser/sync/settings/SignInPreference.java | 1 -
+ chrome/browser/signin/account_consistency_mode_manager.cc       | 2 +-
+ .../signin/internal/identity_manager/primary_account_manager.cc | 2 +-
+ 3 files changed, 2 insertions(+), 3 deletions(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/SignInPreference.java b/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/SignInPreference.java
+index 9f593e7..2d8e099 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/SignInPreference.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/SignInPreference.java
+@@ -196,7 +196,6 @@ public class SignInPreference extends Preference
+     }
+ 
+     private void setupSigninDisallowed() {
+-        setViewEnabledAndShowAlertIcon(/* enabled= */ false, /* alertIconVisible= */ false);
+         mWasGenericSigninPromoDisplayed = false;
+     }
+ 
+diff --git a/chrome/browser/signin/account_consistency_mode_manager.cc b/chrome/browser/signin/account_consistency_mode_manager.cc
+index 7d73f1a..04b273a 100644
+--- a/chrome/browser/signin/account_consistency_mode_manager.cc
++++ b/chrome/browser/signin/account_consistency_mode_manager.cc
+@@ -148,7 +148,7 @@ AccountConsistencyModeManager::~AccountConsistencyModeManager() = default;
+ // static
+ void AccountConsistencyModeManager::RegisterProfilePrefs(
+     user_prefs::PrefRegistrySyncable* registry) {
+-  registry->RegisterBooleanPref(prefs::kSigninAllowedOnNextStartup, false);
++  registry->RegisterBooleanPref(prefs::kSigninAllowedOnNextStartup, true);
+ }
+ 
+ // static
+diff --git a/components/signin/internal/identity_manager/primary_account_manager.cc b/components/signin/internal/identity_manager/primary_account_manager.cc
+index 202495d..b7c706a 100644
+--- a/components/signin/internal/identity_manager/primary_account_manager.cc
++++ b/components/signin/internal/identity_manager/primary_account_manager.cc
+@@ -391,7 +391,7 @@ void PrimaryAccountManager::RegisterProfilePrefs(PrefRegistrySimple* registry) {
+       prefs::kGoogleServicesSyncingUsernameMigratedToSignedIn, std::string());
+   registry->RegisterIntegerPref(prefs::kGoogleServicesSyncingUserMigrationType,
+                                 /*SyncToSigninMigrationType::kUnknown=*/0);
+-  registry->RegisterBooleanPref(prefs::kSigninAllowed, false);
++  registry->RegisterBooleanPref(prefs::kSigninAllowed, true);
+   registry->RegisterBooleanPref(prefs::kSignedInWithCredentialProvider, false);
+   registry->RegisterBooleanPref(prefs::kExplicitBrowserSignin, false);
+   registry->RegisterBooleanPref(
+-- 
+2.56.1.windows.1

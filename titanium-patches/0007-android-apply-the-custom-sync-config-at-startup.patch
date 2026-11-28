@@ -1,0 +1,130 @@
+From 5a953cb01129b84e07dc8283d82ef8bcd1d5ecbc Mon Sep 17 00:00:00 2001
+From: Titanium Sync Bot <sync-bot@titanium.invalid>
+Date: Sat, 28 Nov 2026 19:52:08 +0530
+Subject: [PATCH 7/8] android: apply the custom sync config at startup
+
+Injects --sync-url into the browser process command line before native startup
+(LibraryLoaderExtHooks) and pushes the persisted standalone configuration into
+native code from the application startup hook when the native library is
+already loaded. This makes the first SyncService of a fresh process use the
+configured endpoint and static token.
+---
+ .../library_loader/LibraryLoaderExtHooks.java | 44 ++++++++++++++++++-
+ .../browser/ChromeApplicationImplHooks.java   | 12 +++++
+ 2 files changed, 54 insertions(+), 2 deletions(-)
+
+diff --git a/titanium/chromium_src/base/library_loader/android/java/src/org/chromium/base/library_loader/LibraryLoaderExtHooks.java b/titanium/chromium_src/base/library_loader/android/java/src/org/chromium/base/library_loader/LibraryLoaderExtHooks.java
+index 2e988ae..8343119 100644
+--- a/titanium/chromium_src/base/library_loader/android/java/src/org/chromium/base/library_loader/LibraryLoaderExtHooks.java
++++ b/titanium/chromium_src/base/library_loader/android/java/src/org/chromium/base/library_loader/LibraryLoaderExtHooks.java
+@@ -1,7 +1,9 @@
+ package org.chromium.base.library_loader;
+ 
+ import android.content.Context;
++import android.content.SharedPreferences;
+ 
++import org.chromium.base.CommandLine;
+ import org.chromium.base.config.TitaniumConfigsUtils;
+ import org.chromium.build.annotations.NullMarked;
+ 
+@@ -15,7 +17,11 @@ final class LibraryLoaderExtHooks {
+     static void onBeforeCommandLineSwitchLocked(
+             Context appContext, @LibraryProcessType int type) {
+         switch (type) {
+-            case LibraryProcessType.PROCESS_BROWSER, LibraryProcessType.PROCESS_WEBVIEW -> {
++            case LibraryProcessType.PROCESS_BROWSER -> {
++                appendStandaloneSyncCommandLineFlags(appContext);
++                return;
++            }
++            case LibraryProcessType.PROCESS_WEBVIEW -> {
+                 return;
+             }
+             case LibraryProcessType.PROCESS_CHILD,
+@@ -29,7 +35,11 @@ final class LibraryLoaderExtHooks {
+     static void onSubsequentCommandLineSwitchLockedCheck(
+             Context appContext, @LibraryProcessType int type) {
+         switch (type) {
+-            case LibraryProcessType.PROCESS_BROWSER, LibraryProcessType.PROCESS_WEBVIEW -> {
++            case LibraryProcessType.PROCESS_BROWSER -> {
++                appendStandaloneSyncCommandLineFlags(appContext);
++                return;
++            }
++            case LibraryProcessType.PROCESS_WEBVIEW -> {
+                 return;
+             }
+             case LibraryProcessType.PROCESS_CHILD,
+@@ -40,6 +50,36 @@ final class LibraryLoaderExtHooks {
+         }
+     }
+ 
++    // Titanium: name/keys must match
++    // components/signin/public/android/java/src/org/chromium/components/signin/
++    // TitaniumSyncPrefs.java.
++    private static final String TITANIUM_SYNC_PREFS = "titanium_sync";
++    private static final String TITANIUM_SYNC_ENABLED_KEY = "custom_sync_enabled";
++    private static final String TITANIUM_SYNC_SERVER_URL_KEY = "custom_sync_server_url";
++    private static final String SYNC_URL_SWITCH = "sync-url";
++
++    /**
++     * Titanium: injects the custom Chromium Sync endpoint into the browser process command line
++     * before it is handed to native code. This is what makes the very first SyncService (created
++     * during browser startup, before any Activity runs) use the user-configured server.
++     */
++    static void appendStandaloneSyncCommandLineFlags(Context appContext) {
++        SharedPreferences prefs =
++                appContext.getSharedPreferences(TITANIUM_SYNC_PREFS, Context.MODE_PRIVATE);
++        if (!prefs.getBoolean(TITANIUM_SYNC_ENABLED_KEY, false)) {
++            return;
++        }
++        String serverUrl = prefs.getString(TITANIUM_SYNC_SERVER_URL_KEY, "");
++        if (serverUrl == null || serverUrl.isEmpty()) {
++            return;
++        }
++        CommandLine commandLine = CommandLine.getInstance();
++        if (commandLine == null || commandLine.hasSwitch(SYNC_URL_SWITCH)) {
++            return;
++        }
++        commandLine.appendSwitchWithValue(SYNC_URL_SWITCH, serverUrl);
++    }
++
+     private LibraryLoaderExtHooks() {
+     }
+ }
+diff --git a/titanium/chromium_src/chrome/android/java/src/org/chromium/chrome/browser/ChromeApplicationImplHooks.java b/titanium/chromium_src/chrome/android/java/src/org/chromium/chrome/browser/ChromeApplicationImplHooks.java
+index 6ad9544..71e4124 100644
+--- a/titanium/chromium_src/chrome/android/java/src/org/chromium/chrome/browser/ChromeApplicationImplHooks.java
++++ b/titanium/chromium_src/chrome/android/java/src/org/chromium/chrome/browser/ChromeApplicationImplHooks.java
+@@ -4,12 +4,14 @@ import android.content.res.Configuration;
+ 
+ import org.chromium.base.LocaleUtils;
+ import org.chromium.base.Log;
++import org.chromium.base.library_loader.LibraryLoader;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.chrome.browser.base.SplitCompatApplication;
+ import org.chromium.chrome.browser.language.settings.LanguageItem;
+ import org.chromium.chrome.browser.language.settings.LanguagesManager;
+ import org.chromium.chrome.browser.profiles.Profile;
+ import org.chromium.chrome.browser.profiles.ProfileManager;
++import org.chromium.chrome.browser.sync.TitaniumSyncBridge;
+ 
+ import java.util.ArrayList;
+ import java.util.List;
+@@ -70,6 +72,16 @@ final class ChromeApplicationImplHooks {
+     }
+ 
+     public static void onCreate() {
++        if (!SplitCompatApplication.isBrowserProcess()) {
++            return;
++        }
++        // When the native library is already loaded at this point, push the standalone sync
++        // configuration (URL + static token) into native code before the first Profile (and
++        // therefore the first SyncService) is created. If it is not loaded yet, the startup
++        // --sync-url injection and the Java account/token delegate cover the same data.
++        if (LibraryLoader.getInstance().isInitialized()) {
++            TitaniumSyncBridge.configureFromPrefs();
++        }
+     }
+ 
+     public static void onConfigurationChanged() {
+-- 
+2.56.1.windows.1

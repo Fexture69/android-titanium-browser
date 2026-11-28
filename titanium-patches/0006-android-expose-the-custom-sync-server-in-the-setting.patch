@@ -1,0 +1,750 @@
+From 29e0269830138be1fccfb179c5d64b95b81e3ca0 Mon Sep 17 00:00:00 2001
+From: Titanium Sync Bot <sync-bot@titanium.invalid>
+Date: Sat, 28 Nov 2026 19:52:08 +0530
+Subject: [PATCH 6/8] android: expose the custom sync server in the settings UI
+
+Adds a dedicated Titanium Sync settings page (endpoint, local account email,
+bearer token, sign-in action, data type toggles and live transport status)
+reachable from the main settings screen, restores the account/services
+section that the Vanadium patches removed, and adds the custom_sync_server_url
+preference to the unified account settings page.
+---
+ chrome/android/chrome_java_resources.gni      |   1 +
+ chrome/android/chrome_java_sources.gni        |   1 +
+ .../android/java/res/xml/main_preferences.xml |   6 +
+ .../java/res/xml/titanium_sync_settings.xml   |  75 ++++
+ .../unified_account_settings_preferences.xml  |   6 +
+ .../chrome/browser/settings/MainSettings.java |   2 -
+ .../sync/settings/ManageSyncSettings.java     |  35 ++
+ .../sync/settings/TitaniumSyncSettings.java   | 378 ++++++++++++++++++
+ .../strings/android_chrome_strings.grd        |  96 +++++
+ 9 files changed, 598 insertions(+), 2 deletions(-)
+ create mode 100644 chrome/android/java/res/xml/titanium_sync_settings.xml
+ create mode 100644 chrome/android/java/src/org/chromium/chrome/browser/sync/settings/TitaniumSyncSettings.java
+
+diff --git a/chrome/android/chrome_java_resources.gni b/chrome/android/chrome_java_resources.gni
+index c4151fe..7bd73ef 100644
+--- a/chrome/android/chrome_java_resources.gni
++++ b/chrome/android/chrome_java_resources.gni
+@@ -660,6 +660,7 @@ chrome_java_resources = [
+   "java/res/xml/privacy_preferences.xml",
+   "java/res/xml/search_widget_info.xml",
+   "java/res/xml/tab_position_preferences.xml",
++  "java/res/xml/titanium_sync_settings.xml",
+   "java/res/xml/tracing_preferences.xml",
+   "java/res/xml/unified_account_settings_preferences.xml",
+   "java/res/xml/universal_opt_out_preferences.xml",
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 43fa12e..44840c1 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -1196,6 +1196,7 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/sync/settings/ManageSyncSettings.java",
+   "java/src/org/chromium/chrome/browser/sync/settings/PersonalizeGoogleServicesSettings.java",
+   "java/src/org/chromium/chrome/browser/sync/settings/SignInPreference.java",
++  "java/src/org/chromium/chrome/browser/sync/settings/TitaniumSyncSettings.java",
+   "java/src/org/chromium/chrome/browser/sync/synced_set_up/CrossDeviceSettingImporter.java",
+   "java/src/org/chromium/chrome/browser/sync/ui/PassphraseActivity.java",
+   "java/src/org/chromium/chrome/browser/sync/ui/PassphraseCreationDialogFragment.java",
+diff --git a/chrome/android/java/res/xml/main_preferences.xml b/chrome/android/java/res/xml/main_preferences.xml
+index 17f7871..6dbe502 100644
+--- a/chrome/android/java/res/xml/main_preferences.xml
++++ b/chrome/android/java/res/xml/main_preferences.xml
+@@ -18,6 +18,12 @@ found in the LICENSE file.
+     <org.chromium.chrome.browser.sync.settings.SignInPreference
+         android:key="sign_in"
+         android:order="2"/>
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="titanium_sync"
++        android:order="3"
++        android:title="@string/titanium_sync_settings_title"
++        android:summary="@string/titanium_sync_settings_summary"
++        android:fragment="org.chromium.chrome.browser.sync.settings.TitaniumSyncSettings"/>
+     <org.chromium.components.browser_ui.settings.ChromeBasePreference
+         android:key="google_services"
+         android:order="4"
+diff --git a/chrome/android/java/res/xml/titanium_sync_settings.xml b/chrome/android/java/res/xml/titanium_sync_settings.xml
+new file mode 100644
+index 0000000..46ed5cf
+--- /dev/null
++++ b/chrome/android/java/res/xml/titanium_sync_settings.xml
+@@ -0,0 +1,75 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++Copyright 2026 The Titanium Authors
++Use of this source code is governed by a BSD-style license that can be
++found in the LICENSE file.
++-->
++
++<PreferenceScreen
++    xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto">
++
++    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        android:key="custom_sync_enabled"
++        android:title="@string/titanium_sync_enable_title"
++        android:summary="@string/titanium_sync_enable_summary"
++        android:persistent="false"/>
++
++    <org.chromium.components.browser_ui.settings.ChromeBasePreferenceCategory
++        android:key="custom_sync_server_section"
++        android:title="@string/titanium_sync_server_section_title"/>
++
++    <androidx.preference.EditTextPreference
++        android:key="custom_sync_server_url"
++        android:title="@string/titanium_sync_server_url_title"
++        android:summary="@string/titanium_sync_server_url_summary"
++        android:dialogMessage="@string/titanium_sync_server_url_summary"
++        android:persistent="false"/>
++
++    <androidx.preference.EditTextPreference
++        android:key="custom_sync_account_email"
++        android:title="@string/titanium_sync_account_email_title"
++        android:summary="@string/titanium_sync_account_email_summary"
++        android:persistent="false"/>
++
++    <androidx.preference.EditTextPreference
++        android:key="custom_sync_auth_token"
++        android:title="@string/titanium_sync_auth_token_title"
++        android:summary="@string/titanium_sync_auth_token_summary"
++        android:persistent="false"/>
++
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="custom_sync_sign_in"
++        android:title="@string/titanium_sync_sign_in_title"
++        android:summary="@string/titanium_sync_sign_in_summary"/>
++
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="custom_sync_status"
++        android:title="@string/titanium_sync_status_title"
++        android:selectable="false"/>
++
++    <org.chromium.components.browser_ui.settings.ChromeBasePreferenceCategory
++        android:key="custom_sync_data_types_section"
++        android:title="@string/titanium_sync_data_types_section_title"/>
++
++    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        android:key="custom_sync_bookmarks"
++        android:title="@string/titanium_sync_bookmarks_title"
++        android:persistent="false"/>
++
++    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        android:key="custom_sync_history"
++        android:title="@string/titanium_sync_history_title"
++        android:persistent="false"/>
++
++    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        android:key="custom_sync_passwords"
++        android:title="@string/titanium_sync_passwords_title"
++        android:persistent="false"/>
++
++    <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
++        android:key="custom_sync_open_tabs"
++        android:title="@string/titanium_sync_open_tabs_title"
++        android:persistent="false"/>
++
++</PreferenceScreen>
+diff --git a/chrome/android/java/res/xml/unified_account_settings_preferences.xml b/chrome/android/java/res/xml/unified_account_settings_preferences.xml
+index f3fe492..4db4c3e 100644
+--- a/chrome/android/java/res/xml/unified_account_settings_preferences.xml
++++ b/chrome/android/java/res/xml/unified_account_settings_preferences.xml
+@@ -26,6 +26,12 @@ found in the LICENSE file.
+         android:key="account_section_header"
+         android:title="@string/account_section_header"/>
+ 
++    <androidx.preference.EditTextPreference
++        android:key="custom_sync_server_url"
++        android:title="@string/titanium_sync_server_url_title"
++        android:summary="@string/titanium_sync_server_url_summary"
++        android:persistent="false"/>
++
+     <org.chromium.components.browser_ui.settings.ChromeBasePreference
+         android:key="settings_sync_disabled_by_administrator"
+         android:title="@string/settings_sync_disabled_by_administrator"
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
+index 759140c..5c574ba 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
+@@ -476,8 +476,6 @@ public class MainSettings extends ChromeBaseSettingsFragment
+ 
+         org.chromium.base.settings.SettingsExtUtils.safelyRemovePreference(this, "safety_check");
+         org.chromium.base.settings.SettingsExtUtils.safelyRemovePreference(this, PREF_SAFETY_HUB);
+-        org.chromium.base.settings.SettingsExtUtils.safelyRemovePreference(this, PREF_ACCOUNT_AND_GOOGLE_SERVICES_SECTION);
+-        org.chromium.base.settings.SettingsExtUtils.safelyRemovePreference(this, PREF_GOOGLE_SERVICES);
+         org.chromium.base.settings.SettingsExtUtils.safelyRemovePreference(this, PREF_SETTINGS_PROMO_CARD);
+     }
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/ManageSyncSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/ManageSyncSettings.java
+index a501199..36b658e 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/ManageSyncSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/ManageSyncSettings.java
+@@ -23,6 +23,7 @@ import androidx.fragment.app.DialogFragment;
+ import androidx.fragment.app.FragmentManager;
+ import androidx.fragment.app.FragmentTransaction;
+ import androidx.lifecycle.Lifecycle.State;
++import androidx.preference.EditTextPreference;
+ import androidx.preference.Preference;
+ 
+ import org.chromium.base.CallbackController;
+@@ -54,6 +55,7 @@ import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
+ import org.chromium.chrome.browser.signin.services.ProfileDataCache;
+ import org.chromium.chrome.browser.sync.SyncServiceFactory;
+ import org.chromium.chrome.browser.sync.SyncSettingsUtils;
++import org.chromium.chrome.browser.sync.TitaniumSyncBridge;
+ import org.chromium.chrome.browser.sync.ui.PassphraseCreationDialogFragment;
+ import org.chromium.chrome.browser.sync.ui.PassphraseDialogFragment;
+ import org.chromium.chrome.browser.sync.ui.PassphraseTypeDialogFragment;
+@@ -75,6 +77,7 @@ import org.chromium.components.regional_capabilities.RegionalCapabilitiesService
+ import org.chromium.components.signin.AccountManagerFacadeProvider;
+ import org.chromium.components.signin.SigninFeatureMap;
+ import org.chromium.components.signin.SigninFeatures;
++import org.chromium.components.signin.TitaniumSyncPrefs;
+ import org.chromium.components.signin.base.AccountInfo;
+ import org.chromium.components.signin.identitymanager.IdentityManager;
+ import org.chromium.components.signin.identitymanager.PrimaryAccountChangeEvent;
+@@ -172,6 +175,7 @@ public class ManageSyncSettings extends ChromeBaseSettingsFragment
+ 
+     @VisibleForTesting
+     public static final String PREF_GOOGLE_ACTIVITY_CONTROLS = "google_activity_controls";
++    public static final String PREF_CUSTOM_SYNC_SERVER_URL = "custom_sync_server_url";
+ 
+     @VisibleForTesting public static final String PREF_ENCRYPTION = "encryption";
+ 
+@@ -245,6 +249,7 @@ public class ManageSyncSettings extends ChromeBaseSettingsFragment
+         setHasOptionsMenu(true);
+ 
+         setupAccountSettings(profile);
++        setupCustomSyncServerPreference();
+ 
+         mGoogleActivityControls = findPreference(PREF_GOOGLE_ACTIVITY_CONTROLS);
+         if (mayShowLinkedGoogleServicesSetting()) {
+@@ -472,6 +477,36 @@ public class ManageSyncSettings extends ChromeBaseSettingsFragment
+                 .forEach(pref -> pref.setOnPreferenceChangeListener(this));
+     }
+ 
++    /**
++     * Titanium: exposes the custom sync server URL on the account settings page as well, so that
++     * it can be changed from the regular Sync settings once signed in.
++     */
++    private void setupCustomSyncServerPreference() {
++        EditTextPreference preference = findPreference(PREF_CUSTOM_SYNC_SERVER_URL);
++        if (preference == null) {
++            return;
++        }
++        String serverUrl = TitaniumSyncPrefs.getServerUrl();
++        preference.setText(serverUrl);
++        preference.setSummary(
++                serverUrl.isEmpty()
++                        ? getString(R.string.titanium_sync_server_url_summary)
++                        : serverUrl);
++        preference.setOnPreferenceChangeListener(
++                (pref, newValue) -> {
++                    String url = newValue instanceof String ? ((String) newValue).trim() : "";
++                    TitaniumSyncPrefs.setServerUrl(url);
++                    if (TitaniumSyncPrefs.isEnabled()) {
++                        TitaniumSyncBridge.configureFromPrefs(getProfile());
++                    }
++                    preference.setSummary(
++                            url.isEmpty()
++                                    ? getString(R.string.titanium_sync_server_url_summary)
++                                    : url);
++                    return true;
++                });
++    }
++
+     private void setupSyncDisabledByAdministrator() {
+         ChromeBasePreference settingsSyncDisabledByAdministrator =
+                 findPreference(PREF_SETTINGS_SYNC_DISABLED_BY_ADMINISTRATOR);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/TitaniumSyncSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/TitaniumSyncSettings.java
+new file mode 100644
+index 0000000..317162d
+--- /dev/null
++++ b/chrome/android/java/src/org/chromium/chrome/browser/sync/settings/TitaniumSyncSettings.java
+@@ -0,0 +1,378 @@
++// Copyright 2026 The Titanium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.sync.settings;
++
++import static org.chromium.build.NullUtil.assumeNonNull;
++
++import android.net.Uri;
++import android.os.Bundle;
++import android.widget.Toast;
++
++import androidx.annotation.Nullable;
++import androidx.preference.EditTextPreference;
++import androidx.preference.Preference;
++
++import org.chromium.base.supplier.MonotonicObservableSupplier;
++import org.chromium.base.supplier.ObservableSuppliers;
++import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.chrome.R;
++import org.chromium.chrome.browser.preferences.Pref;
++import org.chromium.chrome.browser.profiles.Profile;
++import org.chromium.chrome.browser.settings.ChromeBaseSettingsFragment;
++import org.chromium.chrome.browser.settings.search.ChromeBaseSearchIndexProvider;
++import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
++import org.chromium.chrome.browser.signin.services.SigninManager;
++import org.chromium.chrome.browser.sync.SyncServiceFactory;
++import org.chromium.chrome.browser.sync.TitaniumSyncBridge;
++import org.chromium.components.browser_ui.settings.ChromeSwitchPreference;
++import org.chromium.components.browser_ui.settings.SettingsFragment.AnimationType;
++import org.chromium.components.browser_ui.settings.SettingsUtils;
++import org.chromium.components.prefs.PrefService;
++import org.chromium.components.signin.TitaniumSyncPrefs;
++import org.chromium.components.signin.base.AccountInfo;
++import org.chromium.components.signin.base.CoreAccountInfo;
++import org.chromium.components.signin.identitymanager.IdentityManager;
++import org.chromium.components.signin.metrics.SigninAccessPoint;
++import org.chromium.components.signin.metrics.SignoutReason;
++import org.chromium.components.sync.SyncService;
++import org.chromium.components.sync.TransportState;
++import org.chromium.components.sync.UserSelectableType;
++import org.chromium.components.user_prefs.UserPrefs;
++import org.chromium.google_apis.gaia.GaiaId;
++
++/**
++ * Settings page for Titanium's standalone Chromium Sync support.
++ *
++ * <p>It lets the user point the browser at a self-hosted Chromium Sync server, enter the local
++ * pseudo-account identity and bearer token, sign in without Google Play Services, and choose which
++ * data types to sync.
++ */
++@NullMarked
++public class TitaniumSyncSettings extends ChromeBaseSettingsFragment
++        implements SyncService.SyncStateChangedListener {
++    private static final String PREF_ENABLED = "custom_sync_enabled";
++    private static final String PREF_SERVER_URL = "custom_sync_server_url";
++    private static final String PREF_ACCOUNT_EMAIL = "custom_sync_account_email";
++    private static final String PREF_AUTH_TOKEN = "custom_sync_auth_token";
++    private static final String PREF_SIGN_IN = "custom_sync_sign_in";
++    private static final String PREF_STATUS = "custom_sync_status";
++    private static final String PREF_BOOKMARKS = "custom_sync_bookmarks";
++    private static final String PREF_HISTORY = "custom_sync_history";
++    private static final String PREF_PASSWORDS = "custom_sync_passwords";
++    private static final String PREF_OPEN_TABS = "custom_sync_open_tabs";
++
++    private final SettableMonotonicObservableSupplier<String> mPageTitle =
++            ObservableSuppliers.createMonotonic();
++
++    private @Nullable SyncService mSyncService;
++    private boolean mIsUpdatingPreferences;
++
++    @Override
++    public void onCreatePreferences(@Nullable Bundle savedInstanceState, @Nullable String rootKey) {
++        mPageTitle.set(getString(R.string.titanium_sync_settings_title));
++        SettingsUtils.addPreferencesFromResource(this, R.xml.titanium_sync_settings);
++
++        mSyncService = SyncServiceFactory.getForProfile(assumeNonNull(getProfile()));
++
++        setupEditTextPreference(PREF_SERVER_URL);
++        setupEditTextPreference(PREF_ACCOUNT_EMAIL);
++        setupEditTextPreference(PREF_AUTH_TOKEN);
++
++        ChromeSwitchPreference enabledPreference = findPreference(PREF_ENABLED);
++        enabledPreference.setOnPreferenceChangeListener(
++                (preference, newValue) -> {
++                    boolean enabled = (Boolean) newValue;
++                    TitaniumSyncPrefs.setEnabled(enabled);
++                    Profile profile = getProfile();
++                    if (enabled) {
++                        TitaniumSyncBridge.configureFromPrefs(profile);
++                    } else {
++                        TitaniumSyncBridge.clear(profile);
++                        SigninManager signinManager =
++                                IdentityServicesProvider.get().getSigninManager(profile);
++                        if (signinManager != null && signinManager.isSignOutAllowed()) {
++                            signinManager.signOut(SignoutReason.USER_CLICKED_SIGNOUT_SETTINGS);
++                        }
++                    }
++                    updateUi();
++                    return true;
++                });
++
++        Preference signInPreference = findPreference(PREF_SIGN_IN);
++        signInPreference.setOnPreferenceClickListener(
++                preference -> {
++                    signIn();
++                    return true;
++                });
++
++        setupDataTypePreference(PREF_BOOKMARKS, UserSelectableType.BOOKMARKS);
++        setupDataTypePreference(PREF_HISTORY, UserSelectableType.HISTORY);
++        setupDataTypePreference(PREF_PASSWORDS, UserSelectableType.PASSWORDS);
++        setupDataTypePreference(PREF_OPEN_TABS, UserSelectableType.TABS);
++
++        updateUi();
++    }
++
++    @Override
++    public MonotonicObservableSupplier<String> getPageTitle() {
++        return mPageTitle;
++    }
++
++    @Override
++    public String getMainMenuKey() {
++        return "titanium_sync";
++    }
++
++    @Override
++    public @AnimationType int getAnimationType() {
++        return AnimationType.PROPERTY;
++    }
++
++    public static final ChromeBaseSearchIndexProvider SEARCH_INDEX_DATA_PROVIDER =
++            new ChromeBaseSearchIndexProvider(
++                    TitaniumSyncSettings.class.getName(), R.xml.titanium_sync_settings);
++
++    @Override
++    public void onStart() {
++        super.onStart();
++        if (mSyncService != null) {
++            mSyncService.addSyncStateChangedListener(this);
++        }
++        updateUi();
++    }
++
++    @Override
++    public void onStop() {
++        if (mSyncService != null) {
++            mSyncService.removeSyncStateChangedListener(this);
++        }
++        super.onStop();
++    }
++
++    @Override
++    public void syncStateChanged() {
++        updateUi();
++    }
++
++    private void setupEditTextPreference(String key) {
++        EditTextPreference preference = findPreference(key);
++        preference.setOnPreferenceChangeListener(
++                (pref, newValue) -> {
++                    String value = newValue instanceof String ? ((String) newValue).trim() : "";
++                    if (PREF_SERVER_URL.equals(key)) {
++                        TitaniumSyncPrefs.setServerUrl(value);
++                    } else if (PREF_ACCOUNT_EMAIL.equals(key)) {
++                        TitaniumSyncPrefs.saveConfig(
++                                TitaniumSyncPrefs.getServerUrl(),
++                                value,
++                                TitaniumSyncPrefs.getAccessToken(),
++                                TitaniumSyncPrefs.getAccessTokenExpirationSecs());
++                        TitaniumSyncPrefs.notifyAccountConfigurationChanged();
++                    } else if (PREF_AUTH_TOKEN.equals(key)) {
++                        TitaniumSyncPrefs.saveConfig(
++                                TitaniumSyncPrefs.getServerUrl(),
++                                TitaniumSyncPrefs.getAccountEmail(),
++                                value,
++                                TitaniumSyncPrefs.getAccessTokenExpirationSecs());
++                    }
++                    if (TitaniumSyncPrefs.isEnabled()) {
++                        TitaniumSyncBridge.configureFromPrefs(getProfile());
++                    }
++                    updateUi();
++                    return true;
++                });
++    }
++
++    private void setupDataTypePreference(String key, int userSelectableType) {
++        ChromeSwitchPreference preference = findPreference(key);
++        preference.setOnPreferenceChangeListener(
++                (pref, newValue) -> {
++                    if (mIsUpdatingPreferences) {
++                        return true;
++                    }
++                    if (mSyncService != null) {
++                        mSyncService.setSelectedType(userSelectableType, (Boolean) newValue);
++                    }
++                    return true;
++                });
++    }
++
++    /** Signs in the locally-managed account and enables the sync engine. */
++    private void signIn() {
++        Profile profile = assumeNonNull(getProfile());
++        String serverUrl = TitaniumSyncPrefs.getServerUrl();
++        String email = TitaniumSyncPrefs.getAccountEmail();
++        if (serverUrl.isEmpty()) {
++            showToast(R.string.titanium_sync_invalid_url);
++            return;
++        }
++        Uri uri = Uri.parse(serverUrl);
++        if (uri.getScheme() == null || uri.getHost() == null) {
++            showToast(R.string.titanium_sync_invalid_url);
++            return;
++        }
++        if (email.isEmpty()) {
++            showToast(R.string.titanium_sync_missing_account);
++            return;
++        }
++
++        TitaniumSyncPrefs.setEnabled(true);
++        TitaniumSyncBridge.configureFromPrefs(profile);
++
++        SigninManager signinManager =
++                assumeNonNull(IdentityServicesProvider.get().getSigninManager(profile));
++        IdentityManager identityManager =
++                assumeNonNull(IdentityServicesProvider.get().getIdentityManager(profile));
++        if (identityManager.getPrimaryAccountInfo() != null) {
++            // Already signed in: just make sure full sync is enabled and the data types are set.
++            TitaniumSyncBridge.enableFullSync(profile);
++            enableDefaultDataTypes();
++            updateUi();
++            return;
++        }
++
++        PrefService prefService = UserPrefs.get(profile);
++        prefService.setBoolean(Pref.SIGNIN_ALLOWED, true);
++
++        String gaiaId = TitaniumSyncPrefs.getGaiaId();
++        CoreAccountInfo account =
++                CoreAccountInfo.createFromEmailAndGaiaId(email, new GaiaId(gaiaId));
++        signinManager.signInWithStandaloneAccount(
++                account,
++                SigninAccessPoint.SETTINGS,
++                new SigninManager.SignInCallback() {
++                    @Override
++                    public void onSignInComplete() {
++                        signinManager.setSyncConsent(
++                                () -> {
++                                    TitaniumSyncBridge.enableFullSync(profile);
++                                    enableDefaultDataTypes();
++                                    updateUi();
++                                });
++                    }
++
++                    @Override
++                    public void onSignInAborted() {
++                        showToast(R.string.titanium_sync_sign_in_failed);
++                        updateUi();
++                    }
++                });
++    }
++
++    private void enableDefaultDataTypes() {
++        if (mSyncService == null) {
++            return;
++        }
++        mSyncService.setSelectedType(UserSelectableType.BOOKMARKS, true);
++        mSyncService.setSelectedType(UserSelectableType.HISTORY, true);
++        mSyncService.setSelectedType(UserSelectableType.PASSWORDS, true);
++        mSyncService.setSelectedType(UserSelectableType.TABS, true);
++    }
++
++    private void updateUi() {
++        mIsUpdatingPreferences = true;
++
++        EditTextPreference serverUrlPreference = findPreference(PREF_SERVER_URL);
++        String serverUrl = TitaniumSyncPrefs.getServerUrl();
++        serverUrlPreference.setText(serverUrl);
++        serverUrlPreference.setSummary(
++                serverUrl.isEmpty()
++                        ? getString(R.string.titanium_sync_server_url_summary)
++                        : serverUrl);
++
++        EditTextPreference emailPreference = findPreference(PREF_ACCOUNT_EMAIL);
++        String email = TitaniumSyncPrefs.getAccountEmail();
++        emailPreference.setText(email);
++        emailPreference.setSummary(
++                email.isEmpty()
++                        ? getString(R.string.titanium_sync_account_email_summary)
++                        : email);
++
++        EditTextPreference tokenPreference = findPreference(PREF_AUTH_TOKEN);
++        String token = TitaniumSyncPrefs.getAccessToken();
++        tokenPreference.setText(token);
++        tokenPreference.setSummary(
++                token.isEmpty()
++                        ? getString(R.string.titanium_sync_auth_token_summary)
++                        : "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022");
++
++        ChromeSwitchPreference enabledPreference = findPreference(PREF_ENABLED);
++        enabledPreference.setChecked(TitaniumSyncPrefs.isEnabled());
++
++        Profile profile = assumeNonNull(getProfile());
++        IdentityManager identityManager =
++                assumeNonNull(IdentityServicesProvider.get().getIdentityManager(profile));
++        AccountInfo primaryAccount = identityManager.getPrimaryAccountInfo();
++        Preference signInPreference = findPreference(PREF_SIGN_IN);
++        if (primaryAccount == null) {
++            signInPreference.setSummary(R.string.titanium_sync_sign_in_summary);
++        } else {
++            signInPreference.setSummary(
++                    getString(R.string.titanium_sync_signed_in, primaryAccount.getEmail()));
++        }
++
++        boolean signedIn = primaryAccount != null;
++        updateDataTypePreference(PREF_BOOKMARKS, UserSelectableType.BOOKMARKS, signedIn);
++        updateDataTypePreference(PREF_HISTORY, UserSelectableType.HISTORY, signedIn);
++        updateDataTypePreference(PREF_PASSWORDS, UserSelectableType.PASSWORDS, signedIn);
++        updateDataTypePreference(PREF_OPEN_TABS, UserSelectableType.TABS, signedIn);
++
++        Preference statusPreference = findPreference(PREF_STATUS);
++        statusPreference.setSummary(getStatusSummary());
++
++        mIsUpdatingPreferences = false;
++    }
++
++    private void updateDataTypePreference(String key, int userSelectableType, boolean signedIn) {
++        ChromeSwitchPreference preference = findPreference(key);
++        boolean selected =
++                mSyncService != null && mSyncService.getSelectedTypes().contains(userSelectableType);
++        preference.setChecked(selected);
++        preference.setEnabled(signedIn);
++    }
++
++    private String getStatusSummary() {
++        if (mSyncService == null) {
++            return getString(R.string.titanium_sync_status_unavailable);
++        }
++        int transportState = mSyncService.getTransportState();
++        String state;
++        switch (transportState) {
++            case TransportState.DISABLED:
++                state = getString(R.string.titanium_sync_state_disabled);
++                break;
++            case TransportState.PAUSED:
++                state = getString(R.string.titanium_sync_state_paused);
++                break;
++            case TransportState.START_DEFERRED:
++                state = getString(R.string.titanium_sync_state_start_deferred);
++                break;
++            case TransportState.INITIALIZING:
++                state = getString(R.string.titanium_sync_state_initializing);
++                break;
++            case TransportState.PENDING_DESIRED_CONFIGURATION:
++                state = getString(R.string.titanium_sync_state_pending);
++                break;
++            case TransportState.CONFIGURING:
++                state = getString(R.string.titanium_sync_state_configuring);
++                break;
++            case TransportState.ACTIVE:
++                state = getString(R.string.titanium_sync_state_active);
++                break;
++            default:
++                state = Integer.toString(transportState);
++                break;
++        }
++        return getString(
++                R.string.titanium_sync_status_template,
++                state,
++                Integer.toString(mSyncService.getActiveDataTypes().size()));
++    }
++
++    private void showToast(int stringRes) {
++        Toast.makeText(getContext(), stringRes, Toast.LENGTH_SHORT).show();
++    }
++}
+diff --git a/chrome/browser/ui/android/strings/android_chrome_strings.grd b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+index a74070f..dd873c3 100644
+--- a/chrome/browser/ui/android/strings/android_chrome_strings.grd
++++ b/chrome/browser/ui/android/strings/android_chrome_strings.grd
+@@ -8322,6 +8322,102 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Titanium
+       <message name="IDS_ENTERPRISE_SIGNALS_DISCLAIMER_SHEET_CLOSED" desc="Accessibility string read when the Enterprise Signals Disclaimer bottom sheet is closed.">
+         Enterprise signals disclaimer bottom sheet is closed
+       </message>
++      <message name="IDS_TITANIUM_SYNC_SETTINGS_TITLE" desc="Title of the Sync settings page in Titanium.">
++        Sync
++      </message>
++      <message name="IDS_TITANIUM_SYNC_SETTINGS_SUMMARY" desc="Summary of the Sync settings entry.">
++        Connect to a self-hosted Chromium Sync server
++      </message>
++      <message name="IDS_TITANIUM_SYNC_ENABLE_TITLE" desc="Title of the switch that enables standalone sync.">
++        Use a custom sync server
++      </message>
++      <message name="IDS_TITANIUM_SYNC_ENABLE_SUMMARY" desc="Summary of the switch that enables standalone sync.">
++        Sync your data through your own Chromium Sync server instead of Google.
++      </message>
++      <message name="IDS_TITANIUM_SYNC_SERVER_SECTION_TITLE" desc="Title of the sync server section.">
++        Server
++      </message>
++      <message name="IDS_TITANIUM_SYNC_SERVER_URL_TITLE" desc="Title of the preference that stores the custom sync server URL.">
++        Custom Sync Server URL
++      </message>
++      <message name="IDS_TITANIUM_SYNC_SERVER_URL_SUMMARY" desc="Summary of the preference that stores the custom sync server URL.">
++        For example https://sync.example.com/chromiumsync
++      </message>
++      <message name="IDS_TITANIUM_SYNC_ACCOUNT_EMAIL_TITLE" desc="Title of the preference that stores the local sync account email.">
++        Sync account email
++      </message>
++      <message name="IDS_TITANIUM_SYNC_ACCOUNT_EMAIL_SUMMARY" desc="Summary of the preference that stores the local sync account email.">
++        A local identifier for this sync account; it does not need to be a Google account.
++      </message>
++      <message name="IDS_TITANIUM_SYNC_AUTH_TOKEN_TITLE" desc="Title of the preference that stores the sync server bearer token.">
++        Sync access token
++      </message>
++      <message name="IDS_TITANIUM_SYNC_AUTH_TOKEN_SUMMARY" desc="Summary of the preference that stores the sync server bearer token.">
++        The bearer token accepted by the sync server.
++      </message>
++      <message name="IDS_TITANIUM_SYNC_SIGN_IN_TITLE" desc="Title of the button that starts standalone sync.">
++        Sign in and enable sync
++      </message>
++      <message name="IDS_TITANIUM_SYNC_SIGN_IN_SUMMARY" desc="Summary of the button that starts standalone sync.">
++        Applies the settings above and starts syncing.
++      </message>
++      <message name="IDS_TITANIUM_SYNC_STATUS_TITLE" desc="Title of the preference that shows the sync status.">
++        Sync status
++      </message>
++      <message name="IDS_TITANIUM_SYNC_STATUS_TEMPLATE" desc="Summary of the sync status preference.">
++        Transport state: <ph name="STATE">%1$s</ph>. <ph name="TYPES">%2$s</ph> active data types.
++      </message>
++      <message name="IDS_TITANIUM_SYNC_STATUS_UNAVAILABLE" desc="Shown when the SyncService is unavailable.">
++        Sync is not available for this profile.
++      </message>
++      <message name="IDS_TITANIUM_SYNC_STATE_DISABLED" desc="Sync transport state.">
++        disabled
++      </message>
++      <message name="IDS_TITANIUM_SYNC_STATE_PAUSED" desc="Sync transport state.">
++        paused
++      </message>
++      <message name="IDS_TITANIUM_SYNC_STATE_START_DEFERRED" desc="Sync transport state.">
++        start deferred
++      </message>
++      <message name="IDS_TITANIUM_SYNC_STATE_INITIALIZING" desc="Sync transport state.">
++        initializing
++      </message>
++      <message name="IDS_TITANIUM_SYNC_STATE_PENDING" desc="Sync transport state.">
++        pending configuration
++      </message>
++      <message name="IDS_TITANIUM_SYNC_STATE_CONFIGURING" desc="Sync transport state.">
++        configuring
++      </message>
++      <message name="IDS_TITANIUM_SYNC_STATE_ACTIVE" desc="Sync transport state.">
++        active
++      </message>
++      <message name="IDS_TITANIUM_SYNC_DATA_TYPES_SECTION_TITLE" desc="Title of the data types section.">
++        Data types
++      </message>
++      <message name="IDS_TITANIUM_SYNC_BOOKMARKS_TITLE" desc="Title of the bookmarks sync toggle.">
++        Bookmarks
++      </message>
++      <message name="IDS_TITANIUM_SYNC_HISTORY_TITLE" desc="Title of the history sync toggle.">
++        History
++      </message>
++      <message name="IDS_TITANIUM_SYNC_PASSWORDS_TITLE" desc="Title of the passwords sync toggle.">
++        Passwords
++      </message>
++      <message name="IDS_TITANIUM_SYNC_OPEN_TABS_TITLE" desc="Title of the open tabs sync toggle.">
++        Open tabs
++      </message>
++      <message name="IDS_TITANIUM_SYNC_INVALID_URL" desc="Error message for an invalid sync server URL.">
++        Enter a valid sync server URL
++      </message>
++      <message name="IDS_TITANIUM_SYNC_MISSING_ACCOUNT" desc="Error message for a missing sync account email.">
++        Enter the sync account email
++      </message>
++      <message name="IDS_TITANIUM_SYNC_SIGN_IN_FAILED" desc="Error message when standalone sign-in fails.">
++        Could not start sync. Check the server URL, account and token.
++      </message>
++      <message name="IDS_TITANIUM_SYNC_SIGNED_IN" desc="Summary of the sign-in preference when signed in.">
++        Signed in as <ph name="EMAIL">%1$s</ph>
++      </message>
+     </messages>
+   </release>
+ </grit>
+-- 
+2.56.1.windows.1
