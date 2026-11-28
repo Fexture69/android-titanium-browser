@@ -1,0 +1,63 @@
+From d3cb8820c57c0970d43504e8f1f4393fb0ef4ddc Mon Sep 17 00:00:00 2001
+From: Titanium Sync Bot <sync-bot@titanium.invalid>
+Date: Sat, 28 Nov 2026 19:52:08 +0530
+Subject: [PATCH 3/8] signin: serve the custom sync server token without GMS
+
+When standalone sync is configured with a static token, AndroidAccessTokenFetcher
+returns it directly instead of calling GoogleAuthUtil through
+AccountManagerFacade, which is what allows the Sync engine to authenticate on
+devices without Google Play Services.
+---
+ ...e_oauth2_token_service_delegate_android.cc | 23 +++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/components/signin/internal/identity_manager/profile_oauth2_token_service_delegate_android.cc b/components/signin/internal/identity_manager/profile_oauth2_token_service_delegate_android.cc
+index 8c3c8bb..07a29ee 100644
+--- a/components/signin/internal/identity_manager/profile_oauth2_token_service_delegate_android.cc
++++ b/components/signin/internal/identity_manager/profile_oauth2_token_service_delegate_android.cc
+@@ -12,13 +12,16 @@
+ #include "base/check_op.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
++#include "base/location.h"
+ #include "base/logging.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/notreached.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/time/time.h"
+ #include "components/signin/public/base/account_consistency_method.h"
+ #include "components/signin/public/base/signin_switches.h"
++#include "components/signin/public/base/titanium_sync_config.h"
+ #include "components/signin/public/identity_manager/account_info.h"
+ #include "google_apis/gaia/gaia_auth_util.h"
+ #include "google_apis/gaia/oauth2_access_token_fetcher.h"
+@@ -96,6 +99,26 @@ AndroidAccessTokenFetcher::~AndroidAccessTokenFetcher() = default;
+ void AndroidAccessTokenFetcher::Start(const std::string& client_id,
+                                       const std::string& client_secret,
+                                       const std::vector<std::string>& scopes) {
++  // Titanium: when a custom (self-hosted) sync server is configured with a
++  // static access token, do not go through GoogleAuthUtil/AccountManager.
++  // This is what makes sync work on devices without Google Play Services.
++  const signin::TitaniumSyncConfig titanium_sync_config =
++      signin::GetTitaniumSyncConfig();
++  if (titanium_sync_config.enabled &&
++      !titanium_sync_config.access_token.empty()) {
++    base::Time expiration_time = titanium_sync_config.access_token_expiration;
++    if (expiration_time.is_null()) {
++      expiration_time = base::Time::Now() + base::Days(365);
++    }
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(&AndroidAccessTokenFetcher::OnAccessTokenResponse,
++                       weak_factory_.GetWeakPtr(),
++                       GoogleServiceAuthError(GoogleServiceAuthError::NONE),
++                       titanium_sync_config.access_token, expiration_time));
++    return;
++  }
++
+   JNIEnv* env = AttachCurrentThread();
+   std::string scope = CombineScopes(scopes);
+   ScopedJavaLocalRef<jstring> j_scope = ConvertUTF8ToJavaString(env, scope);
+-- 
+2.56.1.windows.1

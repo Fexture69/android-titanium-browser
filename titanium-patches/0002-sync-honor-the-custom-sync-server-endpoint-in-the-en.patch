@@ -1,0 +1,206 @@
+From 443e5e3d584c2b3c9ed9feed0f0ad70cee7b5f0d Mon Sep 17 00:00:00 2001
+From: Titanium Sync Bot <sync-bot@titanium.invalid>
+Date: Sat, 28 Nov 2026 19:52:08 +0530
+Subject: [PATCH 2/8] sync: honor the custom sync server endpoint in the engine
+
+GetSyncServiceURL() now prefers the Titanium standalone configuration over
+--sync-url and the hard-coded clients4.google.com fallbacks, so both the
+command-line switch and the in-app setting reach the engine. SyncServiceImpl
+gains OnCustomSyncServerUrlChanged() to apply a URL (or token) change without
+restarting the browser: the engine is restarted against the new endpoint while
+keeping the local data.
+---
+ components/sync/BUILD.gn                     |  1 +
+ components/sync/base/sync_util.cc            | 28 ++++++++++++----
+ components/sync/base/sync_util_unittest.cc   | 35 ++++++++++++++++++++
+ components/sync/service/sync_service_impl.cc | 22 ++++++++++++
+ components/sync/service/sync_service_impl.h  |  8 ++++-
+ 5 files changed, 87 insertions(+), 7 deletions(-)
+
+diff --git a/components/sync/BUILD.gn b/components/sync/BUILD.gn
+index 8428f72..cb0a68f 100644
+--- a/components/sync/BUILD.gn
++++ b/components/sync/BUILD.gn
+@@ -308,6 +308,7 @@ source_set("unit_tests") {
+     "//components/os_crypt/browser:test_support",
+     "//components/prefs:test_support",
+     "//components/saved_tab_groups/public:prefs",
++    "//components/signin/public/base",
+     "//components/signin/public/base:test_support",
+     "//components/signin/public/identity_manager:test_support",
+     "//components/sync/model/crypto",
+diff --git a/components/sync/base/sync_util.cc b/components/sync/base/sync_util.cc
+index 89ffbb6..4d44eaa 100644
+--- a/components/sync/base/sync_util.cc
++++ b/components/sync/base/sync_util.cc
+@@ -11,6 +11,7 @@
+ #include "base/strings/strcat.h"
+ #include "base/strings/stringize_macros.h"
+ #include "build/build_config.h"
++#include "components/signin/public/base/titanium_sync_config.h"
+ #include "components/sync/base/command_line_switches.h"
+ #include "components/version_info/version_info.h"
+ #include "google_apis/gaia/gaia_config.h"
+@@ -89,11 +90,26 @@ std::string FormatUserAgentForSync(const std::string& system,
+ GURL GetSyncServiceURL(const base::CommandLine& command_line,
+                        version_info::Channel channel) {
+   // Priorities for determining the sync URL:
+-  // 1. Explicitly specified --sync-url
+-  // 2. Specified as part of the --gaia-config
+-  // 3. Default URL (different for Stable/Beta vs. Dev/Canary/unbranded)
++  // 1. User-configured custom sync server (Titanium standalone sync mode).
++  // 2. Explicitly specified --sync-url
++  // 3. Specified as part of the --gaia-config
++  // 4. Default URL (different for Stable/Beta vs. Dev/Canary/unbranded)
++
++  // 1. Titanium: a custom, self-hosted Chromium Sync server configured from
++  // the in-app settings. This also covers the value injected through the
++  // Android command line at startup, and deliberately takes precedence over
++  // --sync-url so that a URL changed at runtime (without restarting the
++  // browser) is honored by SyncServiceImpl::OnCustomSyncServerUrlChanged().
++  const signin::TitaniumSyncConfig titanium_sync_config =
++      signin::GetTitaniumSyncConfig();
++  if (titanium_sync_config.enabled) {
++    const GURL custom_sync_url(titanium_sync_config.server_url);
++    if (custom_sync_url.is_valid()) {
++      return custom_sync_url;
++    }
++  }
+ 
+-  // 1. Get the sync server URL from the --sync-url command-line param, if
++  // 2. Get the sync server URL from the --sync-url command-line param, if
+   // specified.
+   if (command_line.HasSwitch(kSyncServiceURL)) {
+     std::string value(command_line.GetSwitchValueASCII(kSyncServiceURL));
+@@ -108,7 +124,7 @@ GURL GetSyncServiceURL(const base::CommandLine& command_line,
+     }
+   }
+ 
+-  // 2. Get the sync server URL from the --gaia-config, if the config exists and
++  // 3. Get the sync server URL from the --gaia-config, if the config exists and
+   // contains a sync URL.
+   GaiaConfig* gaia_config = GaiaConfig::GetInstance();
+   if (gaia_config) {
+@@ -118,7 +134,7 @@ GURL GetSyncServiceURL(const base::CommandLine& command_line,
+     }
+   }
+ 
+-  // 3. By default, dev, canary, and unbranded Chromium users will go to the
++  // 4. By default, dev, canary, and unbranded Chromium users will go to the
+   // development servers. Development servers have more features than standard
+   // sync servers. Users with officially-branded Chrome stable and beta builds
+   // will go to the standard sync servers.
+diff --git a/components/sync/base/sync_util_unittest.cc b/components/sync/base/sync_util_unittest.cc
+index 3897f23..095544a 100644
+--- a/components/sync/base/sync_util_unittest.cc
++++ b/components/sync/base/sync_util_unittest.cc
+@@ -7,6 +7,7 @@
+ #include "base/command_line.h"
+ #include "base/strings/string_util.h"
+ #include "build/build_config.h"
++#include "components/signin/public/base/titanium_sync_config.h"
+ #include "components/sync/base/command_line_switches.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "url/gurl.h"
+@@ -46,6 +47,40 @@ TEST(SyncUtilTest, GetSyncServiceURLWithBadCommandLineSwitch) {
+               internal::kSyncDevServerUrl == url);
+ }
+ 
++TEST(SyncUtilTest, GetSyncServiceURLWithTitaniumCustomServer) {
++  // The custom server configured in the in-app settings takes precedence over
++  // the command line, so that the sync endpoint can be changed at runtime.
++  signin::TitaniumSyncConfig config;
++  config.enabled = true;
++  config.server_url = "https://sync.example.com/chromiumsync";
++  config.account_email = "sync@example.com";
++  signin::SetTitaniumSyncConfig(config);
++
++  base::CommandLine command_line(base::CommandLine::NO_PROGRAM);
++  command_line.AppendSwitchASCII(kSyncServiceURL, "https://foo/bar");
++  EXPECT_EQ(
++      "https://sync.example.com/chromiumsync",
++      GetSyncServiceURL(command_line, version_info::Channel::UNKNOWN).spec());
++
++  signin::ClearTitaniumSyncConfig();
++}
++
++TEST(SyncUtilTest, GetSyncServiceURLIgnoresDisabledTitaniumConfig) {
++  signin::TitaniumSyncConfig config;
++  config.enabled = false;
++  config.server_url = "https://sync.example.com/chromiumsync";
++  config.account_email = "sync@example.com";
++  signin::SetTitaniumSyncConfig(config);
++
++  base::CommandLine command_line(base::CommandLine::NO_PROGRAM);
++  command_line.AppendSwitchASCII(kSyncServiceURL, "https://foo/bar");
++  EXPECT_EQ(
++      "https://foo/bar",
++      GetSyncServiceURL(command_line, version_info::Channel::UNKNOWN).spec());
++
++  signin::ClearTitaniumSyncConfig();
++}
++
+ TEST(SyncUtilTest, FormatUserAgentForSync) {
+   std::string user_agent =
+       internal::FormatUserAgentForSync("TEST", version_info::Channel::UNKNOWN);
+diff --git a/components/sync/service/sync_service_impl.cc b/components/sync/service/sync_service_impl.cc
+index 5fe669d..7cc2a1b 100644
+--- a/components/sync/service/sync_service_impl.cc
++++ b/components/sync/service/sync_service_impl.cc
+@@ -2404,6 +2404,28 @@ const GURL& SyncServiceImpl::GetSyncServiceUrlForDebugging() const {
+   return sync_service_url_;
+ }
+ 
++void SyncServiceImpl::OnCustomSyncServerUrlChanged() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++
++  const GURL new_sync_service_url =
++      GetSyncServiceURL(*base::CommandLine::ForCurrentProcess(), channel_);
++  if (new_sync_service_url != sync_service_url_) {
++    sync_service_url_ = new_sync_service_url;
++    sync_stopped_reporter_ = std::make_unique<SyncStoppedReporter>(
++        sync_service_url_, MakeUserAgentForSync(channel_), url_loader_factory_);
++  }
++
++  // Restart the engine (keeping the local data) so that it reconnects to the
++  // new endpoint *and* fetches fresh credentials. The latter matters when only
++  // the bearer token changed: SyncAuthManager caches the access token until
++  // the engine connection is closed. This is only reachable from the settings
++  // UI, i.e. after Initialize() ran.
++  if (engine_) {
++    ResetEngine(ResetEngineReason::kCredentialsChanged);
++    TryStart();
++  }
++}
++
+ base::FilePath SyncServiceImpl::GetLocalSyncBackendFolderForDebugging() const {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   return sync_client_->GetLocalSyncBackendFolder();
+diff --git a/components/sync/service/sync_service_impl.h b/components/sync/service/sync_service_impl.h
+index 42ea6e3..e9f2ccf 100644
+--- a/components/sync/service/sync_service_impl.h
++++ b/components/sync/service/sync_service_impl.h
+@@ -160,6 +160,12 @@ class SyncServiceImpl : public SyncService,
+       base::RepeatingCallback<void(const TypeEntitiesCount&)> callback)
+       const override;
+   const GURL& GetSyncServiceUrlForDebugging() const override;
++
++  // Titanium: re-resolves the sync server URL (e.g. after the user changed the
++  // custom sync server in the Android settings) and restarts the engine when
++  // the URL actually changed. Invoked from the
++  // chrome/browser/sync/titanium_sync_bridge.cc JNI bridge.
++  void OnCustomSyncServerUrlChanged();
+   base::FilePath GetLocalSyncBackendFolderForDebugging() const override;
+   std::string GetUnrecoverableErrorMessageForDebugging() const override;
+   base::Location GetUnrecoverableErrorLocationForDebugging() const override;
+@@ -471,7 +477,7 @@ class SyncServiceImpl : public SyncService,
+   const std::string debug_identifier_;
+ 
+   // This specifies where to find the sync server.
+-  const GURL sync_service_url_;
++  GURL sync_service_url_;
+ 
+   // A utility object containing logic and state relating to encryption.
+   SyncServiceCrypto crypto_;
+-- 
+2.56.1.windows.1

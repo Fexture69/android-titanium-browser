@@ -1,0 +1,150 @@
+From 0a3f454df0cdce58d62342b75a5e5f33a5ae8695 Mon Sep 17 00:00:00 2001
+From: Titanium Sync Bot <sync-bot@titanium.invalid>
+Date: Sat, 28 Nov 2026 19:52:08 +0530
+Subject: [PATCH 1/8] sync: add Titanium standalone sync configuration
+
+Adds a process-wide configuration (components/signin/public/base) holding the
+self-hosted Chromium Sync endpoint, the locally-managed pseudo-account and an
+optional static OAuth2 bearer token. It is the single source of truth shared
+by the Sync engine, the Android token service and the Android settings UI.
+---
+ components/signin/public/base/BUILD.gn        |  2 +
+ .../public/base/titanium_sync_config.cc       | 43 +++++++++++++
+ .../signin/public/base/titanium_sync_config.h | 63 +++++++++++++++++++
+ 3 files changed, 108 insertions(+)
+ create mode 100644 components/signin/public/base/titanium_sync_config.cc
+ create mode 100644 components/signin/public/base/titanium_sync_config.h
+
+diff --git a/components/signin/public/base/BUILD.gn b/components/signin/public/base/BUILD.gn
+index 9e7a8d5..e647657 100644
+--- a/components/signin/public/base/BUILD.gn
++++ b/components/signin/public/base/BUILD.gn
+@@ -79,6 +79,8 @@ static_library("base") {
+     "signin_metrics.h",
+     "signin_prefs.cc",
+     "signin_prefs.h",
++    "titanium_sync_config.cc",
++    "titanium_sync_config.h",
+     "wait_for_network_callback_helper.cc",
+     "wait_for_network_callback_helper.h",
+   ]
+diff --git a/components/signin/public/base/titanium_sync_config.cc b/components/signin/public/base/titanium_sync_config.cc
+new file mode 100644
+index 0000000..66c2c06
+--- /dev/null
++++ b/components/signin/public/base/titanium_sync_config.cc
+@@ -0,0 +1,43 @@
++// Copyright 2026 The Titanium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/signin/public/base/titanium_sync_config.h"
++
++#include "base/no_destructor.h"
++#include "base/synchronization/lock.h"
++
++namespace signin {
++namespace {
++
++struct GlobalConfig {
++  base::Lock lock;
++  TitaniumSyncConfig config;
++};
++
++GlobalConfig& GetGlobalConfig() {
++  static base::NoDestructor<GlobalConfig> global_config;
++  return *global_config;
++}
++
++}  // namespace
++
++void SetTitaniumSyncConfig(const TitaniumSyncConfig& config) {
++  GlobalConfig& global_config = GetGlobalConfig();
++  base::AutoLock lock(global_config.lock);
++  global_config.config = config;
++}
++
++TitaniumSyncConfig GetTitaniumSyncConfig() {
++  GlobalConfig& global_config = GetGlobalConfig();
++  base::AutoLock lock(global_config.lock);
++  return global_config.config;
++}
++
++void ClearTitaniumSyncConfig() {
++  GlobalConfig& global_config = GetGlobalConfig();
++  base::AutoLock lock(global_config.lock);
++  global_config.config = TitaniumSyncConfig();
++}
++
++}  // namespace signin
+diff --git a/components/signin/public/base/titanium_sync_config.h b/components/signin/public/base/titanium_sync_config.h
+new file mode 100644
+index 0000000..374689c
+--- /dev/null
++++ b/components/signin/public/base/titanium_sync_config.h
+@@ -0,0 +1,63 @@
++// Copyright 2026 The Titanium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef COMPONENTS_SIGNIN_PUBLIC_BASE_TITANIUM_SYNC_CONFIG_H_
++#define COMPONENTS_SIGNIN_PUBLIC_BASE_TITANIUM_SYNC_CONFIG_H_
++
++#include <string>
++
++#include "base/time/time.h"
++
++namespace signin {
++
++// Process-wide configuration that lets the Chromium Sync engine talk to a
++// self-hosted Chromium Sync server, without Google Play Services and without a
++// Google Account.
++//
++// The configuration is populated from Java (see
++// chrome/browser/sync/android/java/src/org/chromium/chrome/browser/sync/
++// TitaniumSyncBridge.java) from the values the user entered in the in-app
++// "Sync" settings screen. The URL is also injected into the Android command
++// line before native startup (see LibraryLoaderExtHooks), which allows the
++// SyncService to be created with the right endpoint on the very first run.
++//
++// The struct is internally synchronized: it is written on the UI thread and
++// read from the sync/token-service threads.
++struct TitaniumSyncConfig {
++  // Whether the standalone ("custom server") sync mode is enabled.
++  bool enabled = false;
++
++  // Sync server endpoint, e.g. https://sync.example.com/chromiumsync.
++  // When enabled and valid, it overrides both --sync-url and the hardcoded
++  // Google defaults (clients4.google.com/chrome-sync).
++  std::string server_url;
++
++  // Locally stored identity of the pseudo-account used for Sync.
++  std::string account_email;
++  std::string gaia_id;
++
++  // Static OAuth2 access token (sent as the "Authorization: Bearer" header)
++  // accepted by the self-hosted server. When empty, the token is fetched
++  // through the regular (Java) token service delegate.
++  std::string access_token;
++  base::Time access_token_expiration;
++
++  // True if this configuration can be used to start the sync engine.
++  bool IsUsable() const {
++    return enabled && !server_url.empty() && !account_email.empty();
++  }
++};
++
++// Replaces the process-wide configuration. Thread-safe.
++void SetTitaniumSyncConfig(const TitaniumSyncConfig& config);
++
++// Returns a copy of the process-wide configuration. Thread-safe.
++TitaniumSyncConfig GetTitaniumSyncConfig();
++
++// Clears the process-wide configuration (disables the standalone sync mode).
++void ClearTitaniumSyncConfig();
++
++}  // namespace signin
++
++#endif  // COMPONENTS_SIGNIN_PUBLIC_BASE_TITANIUM_SYNC_CONFIG_H_
+-- 
+2.56.1.windows.1
