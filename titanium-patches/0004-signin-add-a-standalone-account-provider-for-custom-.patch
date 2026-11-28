@@ -1,0 +1,682 @@
+From 01ab4d210d045a1cf9076cc7085c814ccdb838c7 Mon Sep 17 00:00:00 2001
+From: Titanium Sync Bot <sync-bot@titanium.invalid>
+Date: Sat, 28 Nov 2026 19:52:08 +0530
+Subject: [PATCH 4/8] signin: add a standalone account provider for custom sync
+
+Adds a StandaloneAccountManagerDelegate that exposes one locally-managed
+account (email + deterministic Gaia ID + static bearer token) from
+TitaniumSyncPrefs, and installs it from AccountManagerFacadeProvider when the
+standalone sync mode is enabled. SigninManagerImpl gains the corresponding
+entry points (signInWithStandaloneAccount, setSyncConsent), skips the
+GMS/policy checks, and no longer requires Google Play Services in that mode.
+The Java token delegate resolves the account manager facade per request so
+that the runtime backend swap takes effect immediately.
+---
+ .../signin/services/SigninManager.java        |  18 ++
+ .../signin/services/SigninManagerImpl.java    |  80 ++++++-
+ components/signin/public/android/BUILD.gn     |   4 +
+ .../signin/AccountManagerFacadeProvider.java  |  35 ++-
+ .../StandaloneAccountManagerDelegate.java     | 199 ++++++++++++++++++
+ .../components/signin/TitaniumSyncPrefs.java  | 134 ++++++++++++
+ .../identitymanager/IdentityMutator.java      |  13 ++
+ .../ProfileOAuth2TokenServiceDelegate.java    |   6 +-
+ 8 files changed, 481 insertions(+), 8 deletions(-)
+ create mode 100644 components/signin/public/android/java/src/org/chromium/components/signin/StandaloneAccountManagerDelegate.java
+ create mode 100644 components/signin/public/android/java/src/org/chromium/components/signin/TitaniumSyncPrefs.java
+
+diff --git a/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManager.java b/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManager.java
+index ee1e8c0..9d78ac9 100644
+--- a/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManager.java
++++ b/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManager.java
+@@ -119,6 +119,24 @@ public interface SigninManager {
+             @SigninAccessPoint int accessPoint,
+             SignInCallback callback);
+ 
++    /**
++     * Titanium: signs in with the locally-managed standalone account (see
++     * {@link org.chromium.components.signin.TitaniumSyncPrefs}) without requiring Google Play
++     * Services. Falls back to {@link #signin} for regular accounts.
++     */
++    default void signInWithStandaloneAccount(
++            CoreAccountInfo coreAccountInfo,
++            @SigninAccessPoint int accessPoint,
++            SignInCallback callback) {
++        signin(coreAccountInfo, accessPoint, callback);
++    }
++
++    /**
++     * Titanium: grants sync consent to the already signed-in primary account, turning
++     * "sign-in" into "sync". Runs {@code onComplete} once the preference change is committed.
++     */
++    default void setSyncConsent(Runnable onComplete) {}
++
+     /**
+      * This method is used in existing native tests to test the old sync consent flow. New tests
+      * should not use this method.
+diff --git a/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java b/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java
+index 452f028..01727ad 100644
+--- a/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java
++++ b/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java
+@@ -36,6 +36,7 @@ import org.chromium.components.signin.AccountUtils;
+ import org.chromium.components.signin.AccountsChangeObserver;
+ import org.chromium.components.signin.SigninFeatureMap;
+ import org.chromium.components.signin.SigninFeatures;
++import org.chromium.components.signin.TitaniumSyncPrefs;
+ import org.chromium.components.signin.base.AccountInfo;
+ import org.chromium.components.signin.base.CoreAccountInfo;
+ import org.chromium.components.signin.identitymanager.AccountManagedStatusFinder;
+@@ -74,7 +75,7 @@ class SigninManagerImpl implements SigninManager, AccountsChangeObserver {
+      */
+     private long mNativeSigninManagerAndroid;
+ 
+-    private final AccountManagerFacade mAccountManagerFacade;
++    private AccountManagerFacade mAccountManagerFacade;
+     private final IdentityManager mIdentityManager;
+     private final IdentityMutator mIdentityMutator;
+     private final ObserverList<SignInStateObserver> mSignInStateObservers = new ObserverList<>();
+@@ -246,6 +247,10 @@ class SigninManagerImpl implements SigninManager, AccountsChangeObserver {
+ 
+     @Override
+     public boolean isSigninSupported(boolean requireUpdatedPlayServices) {
++        // Titanium: standalone sync does not need Google Play Services at all.
++        if (TitaniumSyncPrefs.isEnabled()) {
++            return true;
++        }
+         if (requireUpdatedPlayServices) {
+             return ExternalAuthUtils.getInstance().canUseGooglePlayServices();
+         }
+@@ -299,6 +304,67 @@ class SigninManagerImpl implements SigninManager, AccountsChangeObserver {
+         signinInternal(SignInState.createForSignin(accessPoint, coreAccountInfo, callback));
+     }
+ 
++    @Override
++    public void signInWithStandaloneAccount(
++            CoreAccountInfo coreAccountInfo,
++            @SigninAccessPoint int accessPoint,
++            SignInCallback callback) {
++        ThreadUtils.assertOnUiThread();
++        useStandaloneAccountManagerFacade();
++        mAccountManagerFacade
++                .getAccounts()
++                .then(
++                        accounts -> {
++                            if (AccountUtils.findAccountByGaiaId(
++                                            accounts, coreAccountInfo.getGaiaId())
++                                    == null) {
++                                Log.w(TAG, "Standalone account is not available");
++                                callback.onSignInAborted();
++                                return;
++                            }
++                            // PrimaryAccountManager requires the account to be known by the
++                            // IdentityManager before it can become the primary account.
++                            mIdentityMutator.seedAccountsThenReloadAllAccountsWithPrimaryAccount(
++                                    accounts, null);
++                            signin(coreAccountInfo, accessPoint, callback);
++                        });
++    }
++
++    @Override
++    public void setSyncConsent(Runnable onComplete) {
++        ThreadUtils.assertOnUiThread();
++        AccountInfo primaryAccountInfo = mIdentityManager.getPrimaryAccountInfo();
++        if (primaryAccountInfo == null) {
++            Log.w(TAG, "Cannot grant sync consent: no primary account");
++            onComplete.run();
++            return;
++        }
++        @PrimaryAccountError
++        int error =
++                mIdentityMutator.setPrimaryAccountWithSyncConsent(
++                        primaryAccountInfo.getId(), SigninAccessPoint.SETTINGS, onComplete);
++        if (error != PrimaryAccountError.NO_ERROR) {
++            Log.w(TAG, "SetPrimaryAccountWithSyncConsent error: %d", error);
++            onComplete.run();
++        }
++    }
++
++    /**
++     * Titanium: replaces the GMS-backed account source with the standalone account source and
++     * re-seeds the accounts. Safe to call multiple times.
++     */
++    private void useStandaloneAccountManagerFacade() {
++        AccountManagerFacade standaloneFacade =
++                AccountManagerFacadeProvider.getStandaloneInstance();
++        if (mAccountManagerFacade == standaloneFacade) {
++            return;
++        }
++        mAccountManagerFacade.removeObserver(this);
++        mAccountManagerFacade = standaloneFacade;
++        mAccountManagerFacade.addObserver(this);
++        mAccountManagerFacade.getAccounts().then(accounts -> onAccountsChanged());
++    }
++
+     @Override
+     public void turnOnSyncForTesting(
+             CoreAccountInfo coreAccountInfo, @SigninAccessPoint int accessPoint) {
+@@ -334,6 +400,13 @@ class SigninManagerImpl implements SigninManager, AccountsChangeObserver {
+         // started until this one completes (see {@link isOperationInProgress()}).
+         mSignInState = signInState;
+ 
++        // Titanium: the standalone sync pseudo-account is not a managed account and has no
++        // Google policy to fetch, so skip the (network backed) managed-status check entirely.
++        if (TitaniumSyncPrefs.isEnabled()) {
++            signinInternalAfterCheckingManagedState();
++            return;
++        }
++
+         if (!SigninFeatureMap.isEnabled(SigninFeatures.SKIP_CHECK_FOR_ACCOUNT_MANAGEMENT_ON_SIGNIN)
+                 && !getUserAcceptedAccountManagement()) {
+             isAccountManaged(
+@@ -363,6 +436,11 @@ class SigninManagerImpl implements SigninManager, AccountsChangeObserver {
+         }
+         notifySignInAllowedChanged();
+ 
++        if (TitaniumSyncPrefs.isEnabled()) {
++            finishSignInAfterPolicyEnforced();
++            return;
++        }
++
+         Log.d(TAG, "Checking if account has policy management enabled");
+         fetchAndApplyCloudPolicy(
+                 mSignInState.mCoreAccountInfo, this::finishSignInAfterPolicyEnforced);
+diff --git a/components/signin/public/android/BUILD.gn b/components/signin/public/android/BUILD.gn
+index 8637afc..a812f5e 100644
+--- a/components/signin/public/android/BUILD.gn
++++ b/components/signin/public/android/BUILD.gn
+@@ -48,6 +48,8 @@ android_library("java") {
+     "java/src/org/chromium/components/signin/PatternMatcher.java",
+     "java/src/org/chromium/components/signin/PlatformAccount.java",
+     "java/src/org/chromium/components/signin/SigninFeatureMap.java",
++    "java/src/org/chromium/components/signin/StandaloneAccountManagerDelegate.java",
++    "java/src/org/chromium/components/signin/TitaniumSyncPrefs.java",
+     "java/src/org/chromium/components/signin/base/AccountCapabilities.java",
+     "java/src/org/chromium/components/signin/base/AccountInfo.java",
+     "java/src/org/chromium/components/signin/base/CoreAccountInfo.java",
+@@ -72,6 +74,8 @@ generate_jni("jni_headers") {
+   sources = [
+     "java/src/org/chromium/components/signin/AccountCapabilitiesFetcher.java",
+     "java/src/org/chromium/components/signin/SigninFeatureMap.java",
++    "java/src/org/chromium/components/signin/StandaloneAccountManagerDelegate.java",
++    "java/src/org/chromium/components/signin/TitaniumSyncPrefs.java",
+     "java/src/org/chromium/components/signin/base/AccountCapabilities.java",
+     "java/src/org/chromium/components/signin/base/AccountInfo.java",
+     "java/src/org/chromium/components/signin/base/CoreAccountInfo.java",
+diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/AccountManagerFacadeProvider.java b/components/signin/public/android/java/src/org/chromium/components/signin/AccountManagerFacadeProvider.java
+index 779a09f..b234a3c 100644
+--- a/components/signin/public/android/java/src/org/chromium/components/signin/AccountManagerFacadeProvider.java
++++ b/components/signin/public/android/java/src/org/chromium/components/signin/AccountManagerFacadeProvider.java
+@@ -21,19 +21,24 @@ import org.chromium.build.annotations.Nullable;
+ public class AccountManagerFacadeProvider {
+     // Holder needed to avoid init on instrumentation thread in tests.
+     private static class Holder {
+-        private static final AccountManagerFacade INSTANCE;
++        private static final AccountManagerFacade INSTANCE = createInstance();
+ 
+-        static {
++        private static AccountManagerFacade createInstance() {
++            if (TitaniumSyncPrefs.isEnabled()) {
++                // Titanium: standalone sync mode. Do not use the GMS-backed delegate at all.
++                return getStandaloneInstance();
++            }
+             AccountManagerDelegate delegate =
+                     ServiceLoaderUtil.maybeCreate(AccountManagerDelegate.class);
+             if (delegate == null) {
+                 delegate = new NullAccountManagerDelegate();
+             }
+-            INSTANCE = new AccountManagerFacadeImpl(delegate);
++            return new AccountManagerFacadeImpl(delegate);
+         }
+     }
+ 
+     private static @Nullable AccountManagerFacade sInstanceForTesting;
++    private static @Nullable AccountManagerFacade sStandaloneInstance;
+ 
+     private AccountManagerFacadeProvider() {}
+ 
+@@ -45,6 +50,27 @@ public class AccountManagerFacadeProvider {
+         ResettersForTesting.register(() -> sInstanceForTesting = null);
+     }
+ 
++    /**
++     * Titanium: returns the process-wide {@link AccountManagerFacade} backed by
++     * {@link StandaloneAccountManagerDelegate}, creating it on first use. Also makes it the
++     * instance returned by {@link #getInstance()}, so that all components (including ones that
++     * resolve the facade lazily) observe the locally-managed account.
++     *
++     * <p>Must be called on the UI thread.
++     */
++    public static AccountManagerFacade getStandaloneInstance() {
++        if (sStandaloneInstance == null) {
++            sStandaloneInstance =
++                    new AccountManagerFacadeImpl(new StandaloneAccountManagerDelegate());
++        }
++        return sStandaloneInstance;
++    }
++
++    /** Titanium: whether the process is currently using the standalone account backend. */
++    public static boolean isUsingStandaloneAccountManagerFacade() {
++        return sStandaloneInstance != null;
++    }
++
+     /**
+      * Singleton instance getter.
+      *
+@@ -56,6 +82,9 @@ public class AccountManagerFacadeProvider {
+         if (sInstanceForTesting != null) {
+             return sInstanceForTesting;
+         }
++        if (sStandaloneInstance != null) {
++            return sStandaloneInstance;
++        }
+         return Holder.INSTANCE;
+     }
+ }
+diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/StandaloneAccountManagerDelegate.java b/components/signin/public/android/java/src/org/chromium/components/signin/StandaloneAccountManagerDelegate.java
+new file mode 100644
+index 0000000..a063e16
+--- /dev/null
++++ b/components/signin/public/android/java/src/org/chromium/components/signin/StandaloneAccountManagerDelegate.java
+@@ -0,0 +1,199 @@
++// Copyright 2026 The Titanium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.components.signin;
++
++import android.accounts.Account;
++import android.app.Activity;
++import android.content.Intent;
++import android.os.Bundle;
++
++import org.chromium.base.Callback;
++import org.chromium.base.ObserverList;
++import org.chromium.base.ThreadUtils;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.NullUnmarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.components.signin.AccountManagerDelegate.CapabilityResponse;
++import org.chromium.google_apis.gaia.GaiaId;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++
++/**
++ * A self-contained {@link AccountManagerDelegate} that exposes a single, locally-managed account
++ * instead of querying the Android system account manager / Google Play Services.
++ *
++ * <p>It is installed by {@link AccountManagerFacadeProvider} when Titanium's standalone sync mode
++ * is enabled (see {@link TitaniumSyncPrefs}). The account data and the OAuth2 bearer token come
++ * from {@link TitaniumSyncPrefs}, so the whole sign-in + sync stack can run on a device without
++ * GMS and against a self-hosted Chromium Sync server.
++ */
++@NullMarked
++public final class StandaloneAccountManagerDelegate implements AccountManagerDelegate {
++    private static @Nullable StandaloneAccountManagerDelegate sInstance;
++
++    private final ObserverList<AccountsChangeObserver> mObservers = new ObserverList<>();
++
++    public StandaloneAccountManagerDelegate() {
++        sInstance = this;
++    }
++
++    /** Notifies all attached observers, on the UI thread, that the account list may have changed. */
++    static void notifyAccountsChangedIfAttached() {
++        StandaloneAccountManagerDelegate instance = sInstance;
++        if (instance == null) {
++            return;
++        }
++        List<AccountsChangeObserver> observers = new ArrayList<>();
++        for (AccountsChangeObserver observer : instance.mObservers) {
++            observers.add(observer);
++        }
++        for (AccountsChangeObserver observer : observers) {
++            ThreadUtils.postOnUiThread(observer::onAccountsChanged);
++        }
++    }
++
+     @Override
+     public void attachAccountsChangeObserver(AccountsChangeObserver observer) {
+         mObservers.addObserver(observer);
+         // Trigger an initial account fetch, mirroring the system account manager behavior.
+         ThreadUtils.postOnUiThread(observer::onAccountsChanged);
+     }
+
+     @Override
+     public Account[] getAccountsSynchronous() {
+         if (!TitaniumSyncPrefs.isEnabled()) {
+             return new Account[0];
+         }
+         String email = TitaniumSyncPrefs.getAccountEmail();
+         if (email.isEmpty()) {
+             return new Account[0];
+         }
+         return new Account[] {AccountUtils.createAccountFromEmail(email)};
+     }
+
+     @Override
+     @NullUnmarked
+     public AccessTokenData getAccessToken(Account account, String authTokenScope)
+             throws AuthException {
+         String token = TitaniumSyncPrefs.getAccessToken();
+         if (token.isEmpty()) {
+             // Returning a failure makes the sync engine show an auth error and retry later, which
+             // is what we want when the user has not entered a token yet.
+             throw new AuthException(
+                     AuthException.NONTRANSIENT,
+                     "No token configured for the standalone account",
+                     new IllegalStateException("custom sync access token is empty"));
+         }
+         long expirationSecs = TitaniumSyncPrefs.getAccessTokenExpirationSecs();
+         if (expirationSecs == AccessTokenData.NO_KNOWN_EXPIRATION_TIME) {
+             // Make sure the token service caches the token instead of treating a zero expiry
+             // (which gets converted to the Unix epoch in native code) as already expired.
+             expirationSecs =
+                     System.currentTimeMillis() / 1000L + /* 30 days */ 30L * 24L * 60L * 60L;
+         }
+         return new AccessTokenData(token, expirationSecs);
+     }
+
+     @Override
+     public void invalidateAccessToken(String authToken) throws AuthException {
+         // The token is a long-lived user-provided token; there is nothing to invalidate.
+     }
+
+     @Override
+     public @CapabilityResponse int hasCapability(
+             @Nullable Account account, String capability) {
+         // The pseudo-account is not subject to any enterprise/parental controls.
+         return CapabilityResponse.NO;
+     }
+
+     @Override
+     public void createAddAccountIntent(
+             @Nullable String prefilledEmail, Callback<@Nullable Intent> callback) {
+         ThreadUtils.postOnUiThread(() -> callback.onResult(null));
+     }
+
+     @Override
+     public void updateCredentials(
+             Account account, Activity activity, @Nullable Callback<Boolean> callback) {
+         ThreadUtils.postOnUiThread(() -> {
+             if (callback != null) {
+                 callback.onResult(true);
+             }
+         });
+     }
+
+     @Override
+     public @Nullable GaiaId getAccountGaiaId(String accountEmail) {
+         if (!TitaniumSyncPrefs.isEnabled()) {
+             return null;
+         }
+         String configuredEmail = TitaniumSyncPrefs.getAccountEmail();
+         if (configuredEmail.isEmpty()
+                 || !configuredEmail.equalsIgnoreCase(accountEmail)) {
+             return null;
+         }
+         String gaiaId = TitaniumSyncPrefs.getGaiaId();
+         return gaiaId.isEmpty() ? null : new GaiaId(gaiaId);
+     }
+
+     @Override
+     public void confirmCredentials(
+             Account account, @Nullable Activity activity, Callback<@Nullable Bundle> callback) {
+         ThreadUtils.postOnUiThread(() -> callback.onResult(null));
+     }
+
+     @Override
+     public List<PlatformAccount> getPlatformAccountsSynchronous() {
+         if (!TitaniumSyncPrefs.isEnabled()) {
+             return Collections.emptyList();
+         }
+         final String email = TitaniumSyncPrefs.getAccountEmail();
+         final String gaiaId = TitaniumSyncPrefs.getGaiaId();
+         if (email.isEmpty() || gaiaId.isEmpty()) {
+             return Collections.emptyList();
+         }
+         return List.of(new StandalonePlatformAccount(email, gaiaId));
+     }
+
+     @Override
+     public AccessTokenData getAccessTokenForPlatformAccount(
+             PlatformAccount platformAccount, String authTokenScopes) throws AuthException {
+         return getAccessToken(
+                 AccountUtils.createAccountFromEmail(platformAccount.getEmail()),
+                 authTokenScopes);
+     }
+
+     @Override
+     public void invalidateAccessTokenForPlatformAccount(String authToken) throws AuthException {}
+
+     @Override
+     public @CapabilityResponse int fetchCapability(
+             PlatformAccount account, String capability) {
+         return CapabilityResponse.NO;
+     }
+
+     /** Minimal {@link PlatformAccount} backed by the locally-configured identity. */
+     private static final class StandalonePlatformAccount implements PlatformAccount {
+         private final String mEmail;
+         private final GaiaId mGaiaId;
+
+         StandalonePlatformAccount(String email, String gaiaId) {
+             mEmail = email;
+             mGaiaId = new GaiaId(gaiaId);
+         }
+
+         @Override
+         public GaiaId getId() {
+             return mGaiaId;
+         }
+
+         @Override
+         public String getEmail() {
+             return mEmail;
+         }
+     }
+}
+diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/TitaniumSyncPrefs.java b/components/signin/public/android/java/src/org/chromium/components/signin/TitaniumSyncPrefs.java
+new file mode 100644
+index 0000000..af0b27d
+--- /dev/null
++++ b/components/signin/public/android/java/src/org/chromium/components/signin/TitaniumSyncPrefs.java
+@@ -0,0 +1,134 @@
++// Copyright 2026 The Titanium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.components.signin;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++
++import org.chromium.base.ContextUtils;
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++
++import java.util.Locale;
++
++/**
++ * Persistent storage for the Titanium standalone ("custom Chromium Sync server") mode.
++ *
++ * <p>Values are kept in a dedicated {@link SharedPreferences} file so that they can be read very
++ * early (before the native library is loaded) by the Android command-line initialization hook, see
++ * {@code titanium/chromium_src/base/library_loader/android/java/src/org/chromium/base/library_loader/
++ * LibraryLoaderExtHooks.java}.
++ *
++ * <p>These are ordinary {@link SharedPreferences}: the sync access token is stored in clear text.
++ * It is a user-supplied token for a self-hosted server, not a Google refresh token.
++ */
++@NullMarked
++public final class TitaniumSyncPrefs {
++    /** Name of the SharedPreferences file. Kept in sync with LibraryLoaderExtHooks. */
++    public static final String PREFS_NAME = "titanium_sync";
++
++    public static final String KEY_ENABLED = "custom_sync_enabled";
++    public static final String KEY_SERVER_URL = "custom_sync_server_url";
++    public static final String KEY_ACCOUNT_EMAIL = "custom_sync_account_email";
++    public static final String KEY_AUTH_TOKEN = "custom_sync_auth_token";
++    public static final String KEY_TOKEN_EXPIRATION_SECS =
++            "custom_sync_auth_token_expiration_secs";
++    public static final String KEY_GAIA_ID = "custom_sync_account_gaia_id";
++
++    private TitaniumSyncPrefs() {}
++
++    private static SharedPreferences getPrefs() {
++        return ContextUtils.getApplicationContext()
++                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
++    }
++
++    /** Whether standalone sync is enabled by the user. */
++    public static boolean isEnabled() {
++        return getPrefs().getBoolean(KEY_ENABLED, false);
++    }
++
++    public static void setEnabled(boolean enabled) {
++        getPrefs().edit().putBoolean(KEY_ENABLED, enabled).apply();
++    }
++
++    /** The configured sync server endpoint, or an empty string when unset. */
++    public static String getServerUrl() {
++        return nullToEmpty(getPrefs().getString(KEY_SERVER_URL, ""));
++    }
++
++    /** The pseudo-account email used for sync, or an empty string when unset. */
++    public static String getAccountEmail() {
++        return nullToEmpty(getPrefs().getString(KEY_ACCOUNT_EMAIL, ""));
++    }
++
++    /** The static OAuth2 bearer token used for the sync server, or an empty string. */
++    public static String getAccessToken() {
++        return nullToEmpty(getPrefs().getString(KEY_AUTH_TOKEN, ""));
++    }
++
++    public static long getAccessTokenExpirationSecs() {
++        return getPrefs().getLong(KEY_TOKEN_EXPIRATION_SECS, 0L);
++    }
++
++    /**
++     * The locally assigned Gaia ID of the pseudo-account. Chromium uses a Gaia ID as the account
++     * identifier everywhere, so a stable value is derived from the email when none was stored.
++     */
++    public static String getGaiaId() {
++        String stored = nullToEmpty(getPrefs().getString(KEY_GAIA_ID, ""));
++        if (!stored.isEmpty()) {
++            return stored;
++        }
++        return computeGaiaId(getAccountEmail());
++    }
++
++    /** Derives a stable, Gaia-ID-shaped identifier from the account email. */
++    public static String computeGaiaId(String email) {
++        if (email == null || email.isEmpty()) {
++            return "";
++        }
++        long hash = ((long) email.toLowerCase(Locale.ROOT).hashCode()) & 0x7fffffffL;
++        return "1" + hash;
++    }
++
++    /** Stores the complete configuration. */
++    public static void saveConfig(
++            String serverUrl, String accountEmail, String accessToken, long expirationSecs) {
++        getPrefs()
++                .edit()
++                .putString(KEY_SERVER_URL, nullToEmpty(serverUrl).trim())
++                .putString(KEY_ACCOUNT_EMAIL, nullToEmpty(accountEmail).trim())
++                .putString(KEY_AUTH_TOKEN, nullToEmpty(accessToken))
++                .putString(KEY_GAIA_ID, computeGaiaId(nullToEmpty(accountEmail).trim()))
++                .putLong(KEY_TOKEN_EXPIRATION_SECS, expirationSecs)
++                .apply();
++    }
++
++    public static void setServerUrl(String serverUrl) {
++        getPrefs().edit().putString(KEY_SERVER_URL, nullToEmpty(serverUrl).trim()).apply();
++    }
++
++    /** True when the configuration contains enough information to start signing in. */
++    public static boolean isConfigured() {
++        return !getServerUrl().isEmpty() && !getAccountEmail().isEmpty();
++    }
++
++    /** Removes all the stored values (disables standalone sync). */
++    public static void clear() {
++        getPrefs().edit().clear().apply();
++    }
++
++    /**
++     * Notifies the standalone account delegate (if any) that the configured identity changed, so
++     * that the account list is re-fetched and re-seeded into the IdentityManager.
++     */
++    public static void notifyAccountConfigurationChanged() {
++        StandaloneAccountManagerDelegate.notifyAccountsChangedIfAttached();
++    }
++
++    private static String nullToEmpty(@Nullable String value) {
++        return value == null ? "" : value;
++    }
++}
+diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/identitymanager/IdentityMutator.java b/components/signin/public/android/java/src/org/chromium/components/signin/identitymanager/IdentityMutator.java
+index 86c33d0..545a4bc 100644
+--- a/components/signin/public/android/java/src/org/chromium/components/signin/identitymanager/IdentityMutator.java
++++ b/components/signin/public/android/java/src/org/chromium/components/signin/identitymanager/IdentityMutator.java
+@@ -94,6 +94,19 @@ public class IdentityMutator {
+                         mNativeIdentityMutator, accountId, accessPoint, prefsSavedCallback);
+     }
+ 
++    /**
++     * Production entry point for upgrading the signed-in account to sync consent. Identical to
++     * {@link #setPrimaryAccountWithSyncConsentForTesting} but not marked as test-only.
++     */
++    public @PrimaryAccountError int setPrimaryAccountWithSyncConsent(
++            CoreAccountId accountId,
++            @SigninAccessPoint int accessPoint,
++            Runnable prefsSavedCallback) {
++        return IdentityMutatorJni.get()
++                .setPrimaryAccountWithSyncConsentForTesting(
++                        mNativeIdentityMutator, accountId, accessPoint, prefsSavedCallback);
++    }
++
+     // Removes the primary account and revokes the sync consent, but keep the
+     // accounts signed in to the web and the tokens. Returns true if the action
+     // was successful and false if there was no primary account set.
+diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/identitymanager/ProfileOAuth2TokenServiceDelegate.java b/components/signin/public/android/java/src/org/chromium/components/signin/identitymanager/ProfileOAuth2TokenServiceDelegate.java
+index d6f2b90..de56852 100644
+--- a/components/signin/public/android/java/src/org/chromium/components/signin/identitymanager/ProfileOAuth2TokenServiceDelegate.java
++++ b/components/signin/public/android/java/src/org/chromium/components/signin/identitymanager/ProfileOAuth2TokenServiceDelegate.java
+@@ -35,7 +35,6 @@ import org.chromium.google_apis.gaia.GoogleServiceAuthErrorState;
+ @JNINamespace("signin")
+ final class ProfileOAuth2TokenServiceDelegate {
+     private final long mNativePtr;
+-    private final AccountManagerFacade mAccountManagerFacade;
+ 
+     @VisibleForTesting
+     @CalledByNative
+@@ -43,7 +42,6 @@ final class ProfileOAuth2TokenServiceDelegate {
+         assert nativeProfileOAuth2TokenServiceDelegate != 0
+                 : "nativeProfileOAuth2TokenServiceDelegate should not be zero!";
+         mNativePtr = nativeProfileOAuth2TokenServiceDelegate;
+-        mAccountManagerFacade = AccountManagerFacadeProvider.getInstance();
+     }
+ 
+     /**
+@@ -72,7 +70,7 @@ final class ProfileOAuth2TokenServiceDelegate {
+                     });
+             return;
+         }
+-        mAccountManagerFacade.getAccessToken(
++        AccountManagerFacadeProvider.getInstance().getAccessToken(
+                 coreAccountInfo,
+                 scope,
+                 new AccountManagerFacade.GetAccessTokenCallback() {
+@@ -107,7 +105,7 @@ final class ProfileOAuth2TokenServiceDelegate {
+     @CalledByNative
+     void invalidateAccessToken(String accessToken) {
+         // TODO(https://crbug.com/40637583): Pass a callback from native to wait for completion.
+-        mAccountManagerFacade.invalidateAccessToken(accessToken, null);
++        AccountManagerFacadeProvider.getInstance().invalidateAccessToken(accessToken, null);
+     }
+ 
+     @MainThread
+-- 
+2.56.1.windows.1

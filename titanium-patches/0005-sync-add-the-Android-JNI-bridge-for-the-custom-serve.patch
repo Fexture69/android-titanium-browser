@@ -1,0 +1,348 @@
+From d94a482d8e4439bfa60121d7f5ce4422cb6a9228 Mon Sep 17 00:00:00 2001
+From: Titanium Sync Bot <sync-bot@titanium.invalid>
+Date: Sat, 28 Nov 2026 19:52:08 +0530
+Subject: [PATCH 5/8] sync: add the Android JNI bridge for the custom server
+
+TitaniumSyncBridge pushes the endpoint, pseudo-account and bearer token from
+Java into signin::TitaniumSyncConfig and asks the SyncService of the given
+profile to re-resolve the endpoint. It also marks the first-time sync setup as
+complete and selects the default data types, which is what moves Sync out of
+transport-only mode.
+---
+ chrome/browser/sync/BUILD.gn                  |   4 +
+ chrome/browser/sync/android/BUILD.gn          |   3 +
+ .../browser/sync/TitaniumSyncBridge.java      |  91 +++++++++++++
+ chrome/browser/sync/titanium_sync_bridge.cc   | 122 ++++++++++++++++++
+ chrome/browser/sync/titanium_sync_bridge.h    |  37 ++++++
+ 5 files changed, 257 insertions(+)
+ create mode 100644 chrome/browser/sync/android/java/src/org/chromium/chrome/browser/sync/TitaniumSyncBridge.java
+ create mode 100644 chrome/browser/sync/titanium_sync_bridge.cc
+ create mode 100644 chrome/browser/sync/titanium_sync_bridge.h
+
+diff --git a/chrome/browser/sync/BUILD.gn b/chrome/browser/sync/BUILD.gn
+index be5028e..ed2e6a4 100644
+--- a/chrome/browser/sync/BUILD.gn
++++ b/chrome/browser/sync/BUILD.gn
+@@ -54,6 +54,8 @@ source_set("sync") {
+     "sync_ui_util.h",
+     "tab_context_sync_service_factory.cc",
+     "tab_context_sync_service_factory.h",
++    "titanium_sync_bridge.cc",
++    "titanium_sync_bridge.h",
+     "user_event_service_factory.cc",
+     "user_event_service_factory.h",
+   ]
+@@ -158,6 +160,7 @@ source_set("sync") {
+     "//components/personal_context/core:features",
+     "//components/privacy_sandbox:privacy_sandbox_prefs",
+     "//components/saved_tab_groups/public",
++    "//components/signin/public/base",
+     "//components/send_tab_to_self",
+     "//components/sharing_message",
+     "//components/skills/public",
+@@ -173,6 +176,7 @@ source_set("sync") {
+     "//components/variations/service",
+     "//components/webapps/browser",
+     "//components/webauthn/core/browser:passkey_model",
++    "//url",
+   ]
+ 
+   allow_circular_includes_from = []
+diff --git a/chrome/browser/sync/android/BUILD.gn b/chrome/browser/sync/android/BUILD.gn
+index f6e07e8..b6cdfe9 100644
+--- a/chrome/browser/sync/android/BUILD.gn
++++ b/chrome/browser/sync/android/BUILD.gn
+@@ -11,6 +11,7 @@ android_library("java") {
+     "//base:base_java",
+     "//build/android:build_java",
+     "//chrome/browser/profiles/android:java",
++    "//components/signin/public/android:java",
+     "//components/sync/android:sync_java",
+     "//components/sync_preferences/cross_device_pref_tracker/android:java",
+     "//third_party/androidx:androidx_annotation_annotation_java",
+@@ -20,6 +21,7 @@ android_library("java") {
+   srcjar_deps = [ ":jni_headers" ]
+   sources = [
+     "java/src/org/chromium/chrome/browser/sync/SyncServiceFactory.java",
++    "java/src/org/chromium/chrome/browser/sync/TitaniumSyncBridge.java",
+     "java/src/org/chromium/chrome/browser/sync/prefs/CrossDevicePrefTrackerFactory.java",
+   ]
+ }
+@@ -106,6 +108,7 @@ generate_jni("jni_headers") {
+   ]
+   sources = [
+     "java/src/org/chromium/chrome/browser/sync/SyncServiceFactory.java",
++    "java/src/org/chromium/chrome/browser/sync/TitaniumSyncBridge.java",
+     "java/src/org/chromium/chrome/browser/sync/prefs/CrossDevicePrefTrackerFactory.java",
+   ]
+ }
+diff --git a/chrome/browser/sync/android/java/src/org/chromium/chrome/browser/sync/TitaniumSyncBridge.java b/chrome/browser/sync/android/java/src/org/chromium/chrome/browser/sync/TitaniumSyncBridge.java
+new file mode 100644
+index 0000000..6ccca7f
+--- /dev/null
++++ b/chrome/browser/sync/android/java/src/org/chromium/chrome/browser/sync/TitaniumSyncBridge.java
+@@ -0,0 +1,91 @@
++// Copyright 2026 The Titanium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package org.chromium.chrome.browser.sync;
++
++import org.jni_zero.JniType;
++import org.jni_zero.NativeMethods;
++
++import org.chromium.build.annotations.NullMarked;
++import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.browser.profiles.Profile;
++import org.chromium.components.signin.TitaniumSyncPrefs;
++
++/**
++ * Java &lt;-&gt; native bridge for Titanium's standalone sync configuration.
++ *
++ * <p>The values stored in {@link TitaniumSyncPrefs} are pushed to
++ * {@code signin::TitaniumSyncConfig} in native code. That configuration is read by
++ * {@code components/sync/base/sync_util.cc} (endpoint selection), by
++ * {@code components/signin/internal/identity_manager/profile_oauth2_token_service_delegate_android.cc}
++ * (static bearer token) and by {@code SyncServiceImpl} (live endpoint change).
++ */
++@NullMarked
++public final class TitaniumSyncBridge {
++    private TitaniumSyncBridge() {}
++
++    /**
++     * Pushes the current {@link TitaniumSyncPrefs} values to the native sync configuration,
++     * without touching a running SyncService (used before the profile exists).
++     */
++    public static void configureFromPrefs() {
++        configureFromPrefs(null);
++    }
++
++    /** Pushes the current {@link TitaniumSyncPrefs} values and applies them to {@code profile}. */
++    public static void configureFromPrefs(@Nullable Profile profile) {
++        configure(
++                profile,
++                TitaniumSyncPrefs.getServerUrl(),
++                TitaniumSyncPrefs.getAccountEmail(),
++                TitaniumSyncPrefs.getGaiaId(),
++                TitaniumSyncPrefs.getAccessToken(),
++                TitaniumSyncPrefs.getAccessTokenExpirationSecs());
++    }
++
++    /**
++     * Pushes an explicit configuration to native code. An empty or invalid server URL disables the
++     * standalone sync mode. When {@code profile} is non-null, the endpoint change is applied to
++     * that profile's SyncService immediately.
++     */
++    public static void configure(
++            @Nullable Profile profile,
++            String serverUrl,
++            String accountEmail,
++            String gaiaId,
++            String accessToken,
++            long expirationTimeSecs) {
++        TitaniumSyncBridgeJni.get()
++                .configure(
++                        profile, serverUrl, accountEmail, gaiaId, accessToken, expirationTimeSecs);
++    }
++
++    /** Disables the standalone sync mode (keeps the stored preferences untouched). */
++    public static void clear(@Nullable Profile profile) {
++        TitaniumSyncBridgeJni.get().clear(profile);
++    }
++
++    /**
++     * Marks the first-time sync setup as complete for {@code profile} and selects the default
++     * data types.
++     */
++    public static void enableFullSync(@Nullable Profile profile) {
++        TitaniumSyncBridgeJni.get().enableFullSync(profile);
++    }
++
++    @NativeMethods
++    interface Natives {
++        void configure(
++                @JniType("Profile*") @Nullable Profile profile,
++                @JniType("std::string") String serverUrl,
++                @JniType("std::string") String accountEmail,
++                @JniType("std::string") String gaiaId,
++                @JniType("std::string") String accessToken,
++                long expirationTimeSecs);
++
++        void clear(@JniType("Profile*") @Nullable Profile profile);
++
++        void enableFullSync(@JniType("Profile*") @Nullable Profile profile);
++    }
++}
+diff --git a/chrome/browser/sync/titanium_sync_bridge.cc b/chrome/browser/sync/titanium_sync_bridge.cc
+new file mode 100644
+index 0000000..3a68e85
+--- /dev/null
++++ b/chrome/browser/sync/titanium_sync_bridge.cc
+@@ -0,0 +1,122 @@
++// Copyright 2026 The Titanium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/sync/titanium_sync_bridge.h"
++
++#include "base/check.h"
++#include "base/time/time.h"
++#include "build/build_config.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/sync/sync_service_factory.h"
++#include "components/signin/public/base/titanium_sync_config.h"
++#include "components/sync/base/user_selectable_type.h"
++#include "components/sync/service/sync_service_impl.h"
++#include "components/sync/service/sync_user_settings.h"
++#include "url/gurl.h"
++
++#if BUILDFLAG(IS_ANDROID)
++#include "base/android/jni_android.h"
++#include "base/android/jni_string.h"
++// Must come after all headers that specialize FromJniType() / ToJniType().
++#include "chrome/browser/sync/android/jni_headers/TitaniumSyncBridge_jni.h"
++#endif  // BUILDFLAG(IS_ANDROID)
++
++namespace titanium_sync {
++namespace {
++
++syncer::SyncServiceImpl* GetSyncServiceImpl(Profile* profile) {
++  if (!profile) {
++    return nullptr;
++  }
++  syncer::SyncService* sync_service = SyncServiceFactory::GetForProfile(profile);
++  if (!sync_service) {
++    return nullptr;
++  }
++  return static_cast<syncer::SyncServiceImpl*>(sync_service);
++}
++
++// Applies the (already stored) configuration to the SyncService of the given
++// profile, restarting the engine if the endpoint or the credentials changed.
++void NotifySyncServiceOfEndpointChange(Profile* profile) {
++  syncer::SyncServiceImpl* sync_service = GetSyncServiceImpl(profile);
++  if (!sync_service) {
++    return;
++  }
++  sync_service->OnCustomSyncServerUrlChanged();
++}
++
++}  // namespace
++
++void Configure(Profile* profile,
++               const std::string& server_url,
++               const std::string& account_email,
++               const std::string& gaia_id,
++               const std::string& access_token,
++               int64_t expiration_time_secs) {
++  signin::TitaniumSyncConfig config;
++  config.server_url = server_url;
++  config.enabled = !server_url.empty() && GURL(server_url).is_valid();
++  config.account_email = account_email;
++  config.gaia_id = gaia_id;
++  config.access_token = access_token;
++  if (expiration_time_secs > 0) {
++    config.access_token_expiration =
++        base::Time::FromSecondsSinceUnixEpoch(expiration_time_secs);
++  }
++
++  signin::SetTitaniumSyncConfig(config);
++  NotifySyncServiceOfEndpointChange(profile);
++}
++
++void Clear(Profile* profile) {
++  signin::ClearTitaniumSyncConfig();
++  NotifySyncServiceOfEndpointChange(profile);
++}
++
++void EnableFullSync(Profile* profile) {
++  syncer::SyncServiceImpl* sync_service = GetSyncServiceImpl(profile);
++  if (!sync_service) {
++    return;
++  }
++  syncer::SyncUserSettings* user_settings = sync_service->GetUserSettings();
++  if (!user_settings) {
++    return;
++  }
++  if (!user_settings->IsInitialSyncFeatureSetupComplete()) {
++    user_settings->SetInitialSyncFeatureSetupComplete();
++  }
++  syncer::UserSelectableTypeSet types;
++  types.Put(syncer::UserSelectableType::kBookmarks);
++  types.Put(syncer::UserSelectableType::kHistory);
++  types.Put(syncer::UserSelectableType::kPasswords);
++  types.Put(syncer::UserSelectableType::kTabs);
++  user_settings->SetSelectedTypes(/*sync_everything=*/false, types);
++}
++
++}  // namespace titanium_sync
++
++#if BUILDFLAG(IS_ANDROID)
++static void JNI_TitaniumSyncBridge_Configure(
++    JNIEnv* env,
++    Profile* profile,
++    const std::string& server_url,
++    const std::string& account_email,
++    const std::string& gaia_id,
++    const std::string& access_token,
++    int64_t expiration_time_secs) {
++  titanium_sync::Configure(profile, server_url, account_email, gaia_id,
++                           access_token, expiration_time_secs);
++}
++
++static void JNI_TitaniumSyncBridge_Clear(JNIEnv* env, Profile* profile) {
++  titanium_sync::Clear(profile);
++}
++
++static void JNI_TitaniumSyncBridge_EnableFullSync(JNIEnv* env,
++                                                  Profile* profile) {
++  titanium_sync::EnableFullSync(profile);
++}
++
++DEFINE_JNI(TitaniumSyncBridge)
++#endif  // BUILDFLAG(IS_ANDROID)
+diff --git a/chrome/browser/sync/titanium_sync_bridge.h b/chrome/browser/sync/titanium_sync_bridge.h
+new file mode 100644
+index 0000000..a025e21
+--- /dev/null
++++ b/chrome/browser/sync/titanium_sync_bridge.h
+@@ -0,0 +1,37 @@
++// Copyright 2026 The Titanium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_SYNC_TITANIUM_SYNC_BRIDGE_H_
++#define CHROME_BROWSER_SYNC_TITANIUM_SYNC_BRIDGE_H_
++
++#include <cstdint>
++#include <string>
++
++class Profile;
++
++namespace titanium_sync {
++
++// Applies a standalone sync configuration coming from Java. The values are
++// stored in signin::TitaniumSyncConfig and the URL is immediately applied to
++// the SyncService of |profile| (so that changing the server does not require
++// restarting the browser).
++void Configure(Profile* profile,
++               const std::string& server_url,
++               const std::string& account_email,
++               const std::string& gaia_id,
++               const std::string& access_token,
++               int64_t expiration_time_secs);
++
++// Clears the standalone sync configuration and reloads the endpoint.
++void Clear(Profile* profile);
++
++// Marks the first-time sync setup as complete and selects the standard set of
++// data types (Bookmarks, History, Passwords, Open tabs). Without this, Sync
++// stays in "transport only" mode and the per-type toggles are no-ops while
++// "sync everything" is enabled.
++void EnableFullSync(Profile* profile);
++
++}  // namespace titanium_sync
++
++#endif  // CHROME_BROWSER_SYNC_TITANIUM_SYNC_BRIDGE_H_
+-- 
+2.56.1.windows.1
