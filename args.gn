@@ -1,5 +1,8 @@
-chrome_public_manifest_package = "io.github.jqssun.helium"
-is_desktop_android = true
+# Titanium Browser for Android - build configuration (custom Chromium Sync)
+#
+# Chromium revision: 158.0.8127.92 (see ../vanadium/args.gn)
+# This file is copied to out/Default/args.gn by build.sh.
+
 target_os = "android"
 target_cpu = "arm"
 is_component_build = false
@@ -7,6 +10,35 @@ is_debug = false
 is_official_build = true
 symbol_level = 1
 disable_fieldtrial_testing_config = true
+chrome_public_manifest_package = "io.github.jqssun.helium"
+is_desktop_android = true
+
+# ---------------------------------------------------------------------------
+# Sync subsystem
+# ---------------------------------------------------------------------------
+# On Android, //components/sync (and //chrome/browser/sync) is compiled and
+# linked unconditionally; there is no enable_sync/disable_sync GN argument in
+# this Chromium revision. Do not pass --disable-sync on the command line.
+#
+# The Titanium patch series (titanium-patches/) only changes source code:
+#   * components/sync/base/sync_util.cc       (endpoint resolution)
+#   * components/sync/service/sync_service_impl.cc (live endpoint change)
+#   * components/signin/...                    (standalone account/token)
+#   * chrome/browser/sync/...                  (JNI bridge)
+#   * chrome/android/...                       (settings UI)
+#
+# The Google OAuth key placeholders below are retained because Chromium's build
+# requires them, but standalone sync authenticates with a static bearer token
+# and does not use Gaia/OAuth endpoints.
+
+# Legacy flags from the original specification. Neither is a declared GN
+# argument in Chromium 158: `enable_google_now` no longer exists, and
+# `enable_hangout_services_extension` is computed in
+# //chrome/common/features.gni (assigning it here only produces an
+# "unused build argument" warning). They can be uncommented on older revisions.
+# enable_google_now = false
+# enable_hangout_services_extension = false
+
 ffmpeg_branding = "Chrome"
 proprietary_codecs = true
 enable_vr = false
@@ -34,5 +66,5 @@ enable_dav1d_decoder = true
 include_both_v8_snapshots = false
 include_both_v8_snapshots_android_secondary_abi = false
 v8_enable_drumbrake = true
-v8_drumbrake_bounds_checks = true 
+v8_drumbrake_bounds_checks = true
 generate_linker_map = true

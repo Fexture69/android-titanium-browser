@@ -29,6 +29,11 @@ replace "$SCRIPT_DIR/vanadium/patches" "Vanadium" "Titanium"
 replace "$SCRIPT_DIR/vanadium/patches" "vanadium" "titanium"
 git am --whitespace=nowarn --keep-non-patch $SCRIPT_DIR/vanadium/patches/*.patch
 
+# Titanium's own patch series, applied after Vanadium's and before
+# gclient sync (it also touches files created by the Vanadium patches, e.g.
+# titanium/chromium_src/base/library_loader/.../LibraryLoaderExtHooks.java).
+git am --whitespace=nowarn --keep-non-patch $SCRIPT_DIR/titanium-patches/*.patch
+
 gclient sync -D --no-history --nohooks
 gclient runhooks
 ./build/install-build-deps.sh --no-prompt
