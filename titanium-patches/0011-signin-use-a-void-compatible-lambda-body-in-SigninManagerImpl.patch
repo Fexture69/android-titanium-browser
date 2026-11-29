@@ -1,0 +1,28 @@
+From 59b1b88b8b12b379ff65c7251bb64b036298d5f0 Mon Sep 17 00:00:00 2001
+From: Titanium Sync Bot <sync-bot@titanium.invalid>
+Date: Sun, 29 Nov 2026 18:37:22 +0530
+Subject: signin: use a void-compatible lambda body in SigninManagerImpl
+
+Patch 0004's useStandaloneAccountManagerFacade() called
+getAccounts().then(accounts -> onAccountsChanged()) with an expression
+body. javac considers a statement-expression body congruent with both
+Promise.then(Callback<T>) and Promise.then(AsyncFunction<T,RT>) and
+fails with 'reference to then is ambiguous'. A block body is
+void-compatible only, which selects the Callback overload.
+---
+ .../chrome/browser/signin/services/SigninManagerImpl.java       | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java b/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java
+index 01727ad1b6..02f755c5e6 100644
+--- a/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java
++++ b/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java
+@@ -362,7 +362,7 @@ class SigninManagerImpl implements SigninManager, AccountsChangeObserver {
+         mAccountManagerFacade.removeObserver(this);
+         mAccountManagerFacade = standaloneFacade;
+         mAccountManagerFacade.addObserver(this);
+-        mAccountManagerFacade.getAccounts().then(accounts -> onAccountsChanged());
++        mAccountManagerFacade.getAccounts().then(accounts -> { onAccountsChanged(); });
+     }
+
+     @Override
