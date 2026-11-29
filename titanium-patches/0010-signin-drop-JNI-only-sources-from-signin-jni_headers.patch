@@ -1,0 +1,28 @@
+From acb44bf79ab9ae54765ce3c9c9da2ed358754aa9 Mon Sep 17 00:00:00 2001
+From: Titanium Sync Bot <sync-bot@titanium.invalid>
+Date: Sun, 29 Nov 2026 18:31:01 +0530
+Subject: signin: drop JNI-only sources from signin jni_headers
+
+Patch 0004 added StandaloneAccountManagerDelegate.java and
+TitaniumSyncPrefs.java to the generate_jni("jni_headers") sources, but
+both are pure-Java classes with no native methods, and jni_zero fails
+with 'No native methods found' on them. Their JNI needs are covered by
+TitaniumSyncBridge in //chrome/browser/sync/android. Keep both files in
+the java target's sources and remove them from jni_headers.
+---
+ components/signin/public/android/BUILD.gn | 2 --
+ 1 file changed, 2 deletions(-)
+
+diff --git a/components/signin/public/android/BUILD.gn b/components/signin/public/android/BUILD.gn
+index a812f5e14b..6952107354 100644
+--- a/components/signin/public/android/BUILD.gn
++++ b/components/signin/public/android/BUILD.gn
+@@ -74,8 +74,6 @@ generate_jni("jni_headers") {
+   sources = [
+     "java/src/org/chromium/components/signin/AccountCapabilitiesFetcher.java",
+     "java/src/org/chromium/components/signin/SigninFeatureMap.java",
+-    "java/src/org/chromium/components/signin/StandaloneAccountManagerDelegate.java",
+-    "java/src/org/chromium/components/signin/TitaniumSyncPrefs.java",
+     "java/src/org/chromium/components/signin/base/AccountCapabilities.java",
+     "java/src/org/chromium/components/signin/base/AccountInfo.java",
+     "java/src/org/chromium/components/signin/base/CoreAccountInfo.java",
