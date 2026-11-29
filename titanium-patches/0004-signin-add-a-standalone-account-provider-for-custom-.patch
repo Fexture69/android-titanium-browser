@@ -335,147 +335,147 @@ index 0000000..a063e16
 +        }
 +    }
 +
-     @Override
-     public void attachAccountsChangeObserver(AccountsChangeObserver observer) {
-         mObservers.addObserver(observer);
-         // Trigger an initial account fetch, mirroring the system account manager behavior.
-         ThreadUtils.postOnUiThread(observer::onAccountsChanged);
-     }
-
-     @Override
-     public Account[] getAccountsSynchronous() {
-         if (!TitaniumSyncPrefs.isEnabled()) {
-             return new Account[0];
-         }
-         String email = TitaniumSyncPrefs.getAccountEmail();
-         if (email.isEmpty()) {
-             return new Account[0];
-         }
-         return new Account[] {AccountUtils.createAccountFromEmail(email)};
-     }
-
-     @Override
-     @NullUnmarked
-     public AccessTokenData getAccessToken(Account account, String authTokenScope)
-             throws AuthException {
-         String token = TitaniumSyncPrefs.getAccessToken();
-         if (token.isEmpty()) {
-             // Returning a failure makes the sync engine show an auth error and retry later, which
-             // is what we want when the user has not entered a token yet.
-             throw new AuthException(
-                     AuthException.NONTRANSIENT,
-                     "No token configured for the standalone account",
-                     new IllegalStateException("custom sync access token is empty"));
-         }
-         long expirationSecs = TitaniumSyncPrefs.getAccessTokenExpirationSecs();
-         if (expirationSecs == AccessTokenData.NO_KNOWN_EXPIRATION_TIME) {
-             // Make sure the token service caches the token instead of treating a zero expiry
-             // (which gets converted to the Unix epoch in native code) as already expired.
-             expirationSecs =
-                     System.currentTimeMillis() / 1000L + /* 30 days */ 30L * 24L * 60L * 60L;
-         }
-         return new AccessTokenData(token, expirationSecs);
-     }
-
-     @Override
-     public void invalidateAccessToken(String authToken) throws AuthException {
-         // The token is a long-lived user-provided token; there is nothing to invalidate.
-     }
-
-     @Override
-     public @CapabilityResponse int hasCapability(
-             @Nullable Account account, String capability) {
-         // The pseudo-account is not subject to any enterprise/parental controls.
-         return CapabilityResponse.NO;
-     }
-
-     @Override
-     public void createAddAccountIntent(
-             @Nullable String prefilledEmail, Callback<@Nullable Intent> callback) {
-         ThreadUtils.postOnUiThread(() -> callback.onResult(null));
-     }
-
-     @Override
-     public void updateCredentials(
-             Account account, Activity activity, @Nullable Callback<Boolean> callback) {
-         ThreadUtils.postOnUiThread(() -> {
-             if (callback != null) {
-                 callback.onResult(true);
-             }
-         });
-     }
-
-     @Override
-     public @Nullable GaiaId getAccountGaiaId(String accountEmail) {
-         if (!TitaniumSyncPrefs.isEnabled()) {
-             return null;
-         }
-         String configuredEmail = TitaniumSyncPrefs.getAccountEmail();
-         if (configuredEmail.isEmpty()
-                 || !configuredEmail.equalsIgnoreCase(accountEmail)) {
-             return null;
-         }
-         String gaiaId = TitaniumSyncPrefs.getGaiaId();
-         return gaiaId.isEmpty() ? null : new GaiaId(gaiaId);
-     }
-
-     @Override
-     public void confirmCredentials(
-             Account account, @Nullable Activity activity, Callback<@Nullable Bundle> callback) {
-         ThreadUtils.postOnUiThread(() -> callback.onResult(null));
-     }
-
-     @Override
-     public List<PlatformAccount> getPlatformAccountsSynchronous() {
-         if (!TitaniumSyncPrefs.isEnabled()) {
-             return Collections.emptyList();
-         }
-         final String email = TitaniumSyncPrefs.getAccountEmail();
-         final String gaiaId = TitaniumSyncPrefs.getGaiaId();
-         if (email.isEmpty() || gaiaId.isEmpty()) {
-             return Collections.emptyList();
-         }
-         return List.of(new StandalonePlatformAccount(email, gaiaId));
-     }
-
-     @Override
-     public AccessTokenData getAccessTokenForPlatformAccount(
-             PlatformAccount platformAccount, String authTokenScopes) throws AuthException {
-         return getAccessToken(
-                 AccountUtils.createAccountFromEmail(platformAccount.getEmail()),
-                 authTokenScopes);
-     }
-
-     @Override
-     public void invalidateAccessTokenForPlatformAccount(String authToken) throws AuthException {}
-
-     @Override
-     public @CapabilityResponse int fetchCapability(
-             PlatformAccount account, String capability) {
-         return CapabilityResponse.NO;
-     }
-
-     /** Minimal {@link PlatformAccount} backed by the locally-configured identity. */
-     private static final class StandalonePlatformAccount implements PlatformAccount {
-         private final String mEmail;
-         private final GaiaId mGaiaId;
-
-         StandalonePlatformAccount(String email, String gaiaId) {
-             mEmail = email;
-             mGaiaId = new GaiaId(gaiaId);
-         }
-
-         @Override
-         public GaiaId getId() {
-             return mGaiaId;
-         }
-
-         @Override
-         public String getEmail() {
-             return mEmail;
-         }
-     }
-}
++    @Override
++    public void attachAccountsChangeObserver(AccountsChangeObserver observer) {
++        mObservers.addObserver(observer);
++        // Trigger an initial account fetch, mirroring the system account manager behavior.
++        ThreadUtils.postOnUiThread(observer::onAccountsChanged);
++    }
++
++    @Override
++    public Account[] getAccountsSynchronous() {
++        if (!TitaniumSyncPrefs.isEnabled()) {
++            return new Account[0];
++        }
++        String email = TitaniumSyncPrefs.getAccountEmail();
++        if (email.isEmpty()) {
++            return new Account[0];
++        }
++        return new Account[] {AccountUtils.createAccountFromEmail(email)};
++    }
++
++    @Override
++    @NullUnmarked
++    public AccessTokenData getAccessToken(Account account, String authTokenScope)
++            throws AuthException {
++        String token = TitaniumSyncPrefs.getAccessToken();
++        if (token.isEmpty()) {
++            // Returning a failure makes the sync engine show an auth error and retry later, which
++            // is what we want when the user has not entered a token yet.
++            throw new AuthException(
++                    AuthException.NONTRANSIENT,
++                    "No token configured for the standalone account",
++                    new IllegalStateException("custom sync access token is empty"));
++        }
++        long expirationSecs = TitaniumSyncPrefs.getAccessTokenExpirationSecs();
++        if (expirationSecs == AccessTokenData.NO_KNOWN_EXPIRATION_TIME) {
++            // Make sure the token service caches the token instead of treating a zero expiry
++            // (which gets converted to the Unix epoch in native code) as already expired.
++            expirationSecs =
++                    System.currentTimeMillis() / 1000L + /* 30 days */ 30L * 24L * 60L * 60L;
++        }
++        return new AccessTokenData(token, expirationSecs);
++    }
++
++    @Override
++    public void invalidateAccessToken(String authToken) throws AuthException {
++        // The token is a long-lived user-provided token; there is nothing to invalidate.
++    }
++
++    @Override
++    public @CapabilityResponse int hasCapability(
++            @Nullable Account account, String capability) {
++        // The pseudo-account is not subject to any enterprise/parental controls.
++        return CapabilityResponse.NO;
++    }
++
++    @Override
++    public void createAddAccountIntent(
++            @Nullable String prefilledEmail, Callback<@Nullable Intent> callback) {
++        ThreadUtils.postOnUiThread(() -> callback.onResult(null));
++    }
++
++    @Override
++    public void updateCredentials(
++            Account account, Activity activity, @Nullable Callback<Boolean> callback) {
++        ThreadUtils.postOnUiThread(() -> {
++            if (callback != null) {
++                callback.onResult(true);
++            }
++        });
++    }
++
++    @Override
++    public @Nullable GaiaId getAccountGaiaId(String accountEmail) {
++        if (!TitaniumSyncPrefs.isEnabled()) {
++            return null;
++        }
++        String configuredEmail = TitaniumSyncPrefs.getAccountEmail();
++        if (configuredEmail.isEmpty()
++                || !configuredEmail.equalsIgnoreCase(accountEmail)) {
++            return null;
++        }
++        String gaiaId = TitaniumSyncPrefs.getGaiaId();
++        return gaiaId.isEmpty() ? null : new GaiaId(gaiaId);
++    }
++
++    @Override
++    public void confirmCredentials(
++            Account account, @Nullable Activity activity, Callback<@Nullable Bundle> callback) {
++        ThreadUtils.postOnUiThread(() -> callback.onResult(null));
++    }
++
++    @Override
++    public List<PlatformAccount> getPlatformAccountsSynchronous() {
++        if (!TitaniumSyncPrefs.isEnabled()) {
++            return Collections.emptyList();
++        }
++        final String email = TitaniumSyncPrefs.getAccountEmail();
++        final String gaiaId = TitaniumSyncPrefs.getGaiaId();
++        if (email.isEmpty() || gaiaId.isEmpty()) {
++            return Collections.emptyList();
++        }
++        return List.of(new StandalonePlatformAccount(email, gaiaId));
++    }
++
++    @Override
++    public AccessTokenData getAccessTokenForPlatformAccount(
++            PlatformAccount platformAccount, String authTokenScopes) throws AuthException {
++        return getAccessToken(
++                AccountUtils.createAccountFromEmail(platformAccount.getEmail()),
++                authTokenScopes);
++    }
++
++    @Override
++    public void invalidateAccessTokenForPlatformAccount(String authToken) throws AuthException {}
++
++    @Override
++    public @CapabilityResponse int fetchCapability(
++            PlatformAccount account, String capability) {
++        return CapabilityResponse.NO;
++    }
++
++    /** Minimal {@link PlatformAccount} backed by the locally-configured identity. */
++    private static final class StandalonePlatformAccount implements PlatformAccount {
++        private final String mEmail;
++        private final GaiaId mGaiaId;
++
++        StandalonePlatformAccount(String email, String gaiaId) {
++            mEmail = email;
++            mGaiaId = new GaiaId(gaiaId);
++        }
++
++        @Override
++        public GaiaId getId() {
++            return mGaiaId;
++        }
++
++        @Override
++        public String getEmail() {
++            return mEmail;
++        }
++    }
++}
 diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/TitaniumSyncPrefs.java b/components/signin/public/android/java/src/org/chromium/components/signin/TitaniumSyncPrefs.java
 new file mode 100644
 index 0000000..af0b27d
