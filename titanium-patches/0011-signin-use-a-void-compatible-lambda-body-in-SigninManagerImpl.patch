@@ -17,12 +17,8 @@ diff --git a/chrome/browser/signin/services/android/java/src/org/chromium/chrome
 index 01727ad1b6..02f755c5e6 100644
 --- a/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java
 +++ b/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java
-@@ -362,7 +362,7 @@ class SigninManagerImpl implements SigninManager, AccountsChangeObserver {
-         mAccountManagerFacade.removeObserver(this);
-         mAccountManagerFacade = standaloneFacade;
+@@ -364,3 +364,3 @@ class SigninManagerImpl implements SigninManager, AccountsChangeObserver {
          mAccountManagerFacade.addObserver(this);
 -        mAccountManagerFacade.getAccounts().then(accounts -> onAccountsChanged());
 +        mAccountManagerFacade.getAccounts().then(accounts -> { onAccountsChanged(); });
      }
-
-     @Override
