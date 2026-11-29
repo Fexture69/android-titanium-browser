@@ -1,0 +1,26 @@
+From 68eb56a6b8bc71ee260262a09bf160651eddea16 Mon Sep 17 00:00:00 2001
+From: Titanium Sync Bot <sync-bot@titanium.invalid>
+Date: Sun, 29 Nov 2026 18:27:14 +0530
+Subject: titanium: add command_line_java dep for LibraryLoaderExtHooks
+
+The regenerated 0007 patch restores the real hook bodies in
+LibraryLoaderExtHooks.java, which import org.chromium.base.CommandLine.
+The target's BUILD.gn (introduced by the Vanadium stub with empty hook
+bodies) only depended on the titanium enums target, so javac failed with
+'cannot find symbol: class CommandLine'. Add //base:command_line_java.
+---
+ titanium/chromium_src/base/library_loader/android/BUILD.gn | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/titanium/chromium_src/base/library_loader/android/BUILD.gn b/titanium/chromium_src/base/library_loader/android/BUILD.gn
+index d1f917c6b7..e4eec3cf37 100644
+--- a/titanium/chromium_src/base/library_loader/android/BUILD.gn
++++ b/titanium/chromium_src/base/library_loader/android/BUILD.gn
+@@ -9,6 +9,7 @@ android_library("library_loader_ext_hooks_java") {
+     "java/src/org/chromium/base/library_loader/LibraryLoaderExtHooks.java",
+   ]
+   deps = [
++    "//base:command_line_java",
+     "//titanium/chromium_src/base/library_loader:library_loader_java_enums_java",
+   ]
+ }
