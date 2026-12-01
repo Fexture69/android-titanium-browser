@@ -1,0 +1,27 @@
+From 7c98b0f57e66f919dbfca7567ae714d7c3e83598 Mon Sep 17 00:00:00 2001
+From: Titanium Sync Bot <sync-bot@titanium.invalid>
+Date: Tue, 1 Dec 2026 22:56:29 +0530
+Subject: signin: construct the none auth error via AuthErrorNone()
+
+Chromium 158 removed the implicit GoogleServiceAuthError::State ->
+GoogleServiceAuthError conversion (the class now takes a Details
+variant), so GoogleServiceAuthError(GoogleServiceAuthError::NONE) in
+patch 0003's AndroidAccessTokenFetcher shortcut no longer compiles.
+Use the GoogleServiceAuthError::AuthErrorNone() factory.
+---
+ .../profile_oauth2_token_service_delegate_android.cc            | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/components/signin/internal/identity_manager/profile_oauth2_token_service_delegate_android.cc b/components/signin/internal/identity_manager/profile_oauth2_token_service_delegate_android.cc
+index 07a29ee224..ff43b9236d 100644
+--- a/components/signin/internal/identity_manager/profile_oauth2_token_service_delegate_android.cc
++++ b/components/signin/internal/identity_manager/profile_oauth2_token_service_delegate_android.cc
+@@ -114,7 +114,7 @@ void AndroidAccessTokenFetcher::Start(const std::string& client_id,
+         FROM_HERE,
+         base::BindOnce(&AndroidAccessTokenFetcher::OnAccessTokenResponse,
+                        weak_factory_.GetWeakPtr(),
+-                       GoogleServiceAuthError(GoogleServiceAuthError::NONE),
++                       GoogleServiceAuthError::AuthErrorNone(),
+                        titanium_sync_config.access_token, expiration_time));
+     return;
+   }
