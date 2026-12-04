@@ -1,11 +1,11 @@
 From 9d7266f95546f115aece89d8e5c6295e732bd9dc Mon Sep 17 00:00:00 2001
 From: Titanium Sync Bot <sync-bot@titanium.invalid>
 Date: Sat, 28 Nov 2026 19:52:08 +0530
-Subject: [PATCH 8/8] signin: invert the Vanadium sign-in defaults
+Subject: [PATCH 8/8] signin: invert the Titanium sign-in defaults
 
-Restores kSigninAllowed/kSigninAllowedOnNextStartup to true (Vanadium patch
+Restores kSigninAllowed/kSigninAllowedOnNextStartup to true (Titanium patch
 0091 set them to false) and un-hides the sign-in preference when sign-in is
-disallowed (Vanadium patch 0145). Both are required for the standalone sync
+disallowed (Titanium patch 0145). Both are required for the standalone sync
 flow to be able to sign in at all.
 ---
  .../chromium/chrome/browser/sync/settings/SignInPreference.java | 1 -

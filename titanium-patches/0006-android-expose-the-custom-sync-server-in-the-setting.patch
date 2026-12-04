@@ -6,7 +6,7 @@ Subject: [PATCH 6/8] android: expose the custom sync server in the settings UI
 Adds a dedicated Titanium Sync settings page (endpoint, local account email,
 bearer token, sign-in action, data type toggles and live transport status)
 reachable from the main settings screen, restores the account/services
-section that the Vanadium patches removed, and adds the custom_sync_server_url
+section that the Titanium patches removed, and adds the custom_sync_server_url
 preference to the unified account settings page.
 ---
  chrome/android/chrome_java_resources.gni      |   1 +
