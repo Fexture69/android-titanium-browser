@@ -1,0 +1,39 @@
+From e92a3a318485ac7fdc2cf91d240417837f013c7e Mon Sep 17 00:00:00 2001
+From: Titanium Sync Bot <sync-bot@titanium.invalid>
+Date: Wed, 2 Dec 2026 02:36:08 +0530
+Subject: titanium: gate only the config srcjar deps, not final_dex_path
+
+Vanadium's patch 0190 appends android_apk_or_module_srcjar_deps_with_dex
+only for modules that build dex, and Vanadium's patch.sh then globbed
+every bare `if (!_omit_dex) {` in build/config/android/rules.gni with
+sed to rewrite it as `if (_is_base_module && !_omit_dex) {`.
+
+That sed is too broad: it also rewrote upstream's _final_dex_path
+declaration. Chromium 158's write_build_config.py reads
+modules:<name>:final_dex_path unconditionally for every bundle module,
+and the bundle R8 step uses it as each module's dex destination
+(internal_rules.gni: --dex-dest=@FileArg(...)), so non-base modules
+then lack the key and chrome_public_bundle dies with
+KeyError: 'final_dex_path'. APK targets were unaffected because their
+single module is always the base module.
+
+The sed is removed from patch.sh. This commit keeps its intended effect
+(the config srcjar dep is still base-module only) by gating that one
+site explicitly, leaving upstream's _final_dex_path guard bare.
+---
+ build/config/android/rules.gni | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/build/config/android/rules.gni b/build/config/android/rules.gni
+index 1cf3ab1b29..e4b0ef20fa 100644
+--- a/build/config/android/rules.gni
++++ b/build/config/android/rules.gni
+@@ -2721,7 +2721,7 @@ if (!is_robolectric && enable_java_templates) {
+ 
+     import("//titanium/chromium_src/build/config/android/rules_ext.gni")
+     _srcjar_deps += android_apk_or_module_srcjar_deps_common
+-    if (!_omit_dex) {
++    if (_is_base_module && !_omit_dex) {
+       _srcjar_deps += android_apk_or_module_srcjar_deps_with_dex
+     }
+ 
