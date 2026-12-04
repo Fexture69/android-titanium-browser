@@ -20,5 +20,5 @@ EOF
 
 sed -e "s/#1c1c31/#$dark/" -e "s/#50507a/#$mid/" -e "s/#9393bf/#$light/" \
     -e "s/#23233b/#$core/" -e "s/scale(1)/scale($k)/" $mod "$tpl" \
-  | rsvg-convert -w "$w" -h "$w" -o "$1" -
+  | rsvg-convert -w "$w" -h "$w" -o "$1" /dev/stdin
 echo "$1 (${w}px, dark=#$dark mid=#$mid light=#$light)"
