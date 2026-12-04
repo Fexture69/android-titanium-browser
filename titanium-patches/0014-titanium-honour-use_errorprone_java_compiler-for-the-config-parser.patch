@@ -1,0 +1,39 @@
+From 8cd94907e414c5689b2e93eb1c76353f49568dc8 Mon Sep 17 00:00:00 2001
+From: Titanium Sync Bot <sync-bot@titanium.invalid>
+Date: Fri, 4 Dec 2026 18:33:47 +0530
+Subject: titanium: honour use_errorprone_java_compiler for the config parser
+
+//titanium/android_config/parser:config_app_parser_java hardcoded
+enable_errorprone = true, which overrides the global
+use_errorprone_java_compiler build arg. Titanium's args.gn sets that arg
+to false (android_static_analysis off, matching an official build).
+
+Forcing ErrorProne on here also breaks the build in this environment:
+the JVM running NullAway/ErrorProne over these three sources crashes
+with SIGILL (ILL_ILLOPN) inside libjvm.so
+ValueStack::values_do(ValueVisitor*) during deoptimization, and it does
+so repeatedly at the same PC. The identical command succeeds when run
+alone, so it is a JVM/JIT fault, not a source error.
+
+Reference the build arg instead of hardcoding true, so the target
+follows whatever static-analysis setting the build uses.
+---
+ titanium/android_config/parser/BUILD.gn | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/titanium/android_config/parser/BUILD.gn b/titanium/android_config/parser/BUILD.gn
+index e0c2a221b6..c618e8cfb9 100644
+--- a/titanium/android_config/parser/BUILD.gn
++++ b/titanium/android_config/parser/BUILD.gn
+@@ -22,5 +22,10 @@ android_library("config_app_parser_java") {
+ 
+   # See //styleguide/java/nullaway.md
+   chromium_code = false
+-  enable_errorprone = true
++  # Honour the global android_static_analysis setting instead of forcing
++  # ErrorProne on: with errorprone enabled, the JVM running NullAway over
++  # these sources crashes with SIGILL in libjvm.so (ValueStack::values_do)
++  # during deoptimization under build load. args.gn already sets
++  # use_errorprone_java_compiler = false.
++  enable_errorprone = use_errorprone_java_compiler
+ }
